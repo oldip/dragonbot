@@ -108,16 +108,11 @@ function Resize-Pet($pet,[double]$factor){
     Request-PetSave
 }
 function Close-PetSurface($pet){
-    if(!$pet){return}
+    if(!$pet -or $pet.closing){return}
+    $pet.closing=$true
     if($pet.opt.listen){Stop-PetListener}
-    Stop-PreviewHelper $pet
-    if($pet.view){try{$pet.view.Dispose()}catch{};$pet.view=$null}
-    if($pet.win){
-        $pet.closing=$true
-        try{$pet.win.ContextMenu.IsOpen=$false;$pet.win.Close()}catch{}
-        $pet.win=$null
-    }
-    $script:pets.Remove($pet.id)
+    if($script:pets[$pet.id] -eq $pet){$script:pets.Remove($pet.id)}
+    if($pet.win -or $pet.view -or $pet.helper){Stop-AvatarSurface $pet}
     if(!$script:quitting){Write-State $script:state}
 }
 function Show-PetTab([string]$id,[string]$tab){
@@ -342,7 +337,7 @@ function Update-DesktopPets {
                 Sync-PetControls
                 Write-State $script:state
             }
-            if($p.view.CoreWebView2.DocumentTitle -eq 'failed'){throw 'render'}
+            if($p.failed -or $p.view.CoreWebView2.DocumentTitle -eq 'failed'){throw 'render'}
             $p.muteItem.Visibility=if($p.opt.listen){'Visible'}else{'Collapsed'}
             $point=[Windows.Forms.Cursor]::Position
             if($p.drag -or !$p.win.IsVisible -or $p.lastPoint -eq $point){continue}

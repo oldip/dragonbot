@@ -1,6 +1,8 @@
 ﻿# Call and QQ selectors share the catalog, not the selected voice.
 $script:centerSync=$false
 $script:centerPreview=$null
+$script:retiringViews=[Collections.ArrayList]::new()
+$script:surfaceSerial=0
 
 function Set-CallVoiceCatalog($clips){
     $script:voiceClips=@{}
@@ -476,14 +478,97 @@ function Initialize-PreviewRuntime {
     [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::SetLoaderDllFolderPath($sdk)
     $script:centerSdk=$true
 }
+function Write-AvatarTrace($p,[string]$event,[string]$problem=''){
+    if($env:ASTRA_PREVIEW_TRACE -ne 'yes' -and !$problem){return}
+    try{
+        # Never log a navigation URL, profile, model path or exception message.
+        $path=Join-Path $dir 'preview-lifecycle.jsonl'
+        if([IO.File]::Exists($path) -and [IO.FileInfo]::new($path).Length -gt 2097152){
+            [IO.File]::Copy($path,$path+'.1',$true)
+            [IO.File]::Delete($path)
+        }
+        $row=[ordered]@{utc=[datetime]::UtcNow.ToString('o');pid=$PID;serial=$p.serial;pet=[bool]$p.id
+            event=$event;phase=$p.phase;task=[string]$p.ready.Status;browser=$p.browser;problem=$problem}
+        [IO.File]::AppendAllText($path,($row|ConvertTo-Json -Compress)+[Environment]::NewLine,$utf8)
+    }catch{[Diagnostics.Trace]::TraceWarning('Cannot write preview lifecycle log')}
+}
 function Stop-PreviewHelper($preview){
     $child=$preview.helper.process
     if($child){
         $preview.helper=$null
-        try{$child.StandardInput.Close()}catch{}
-        try{if(!$child.HasExited){$child.Kill()}}catch{}
-        $child.Dispose()
+        try{$child.StandardInput.Close()}catch{Write-AvatarTrace $preview 'helper-input' $_.Exception.GetType().Name}
+        try{if(!$child.HasExited){$child.Kill()}}catch{Write-AvatarTrace $preview 'helper-stop' $_.Exception.GetType().Name}
+        try{$child.Dispose()}catch{Write-AvatarTrace $preview 'helper-dispose' $_.Exception.GetType().Name}
     }
+}
+# EnsureCoreWebView2Async has no cancellation token. Disposing before it
+# returns can leave a composition controller created *after* Dispose.
+# Retire on the same STA dispatcher, with the original host still attached.
+function Complete-AvatarRelease($p){
+    if($p.released -or ($p.ready -and !$p.ready.IsCompleted)){return}
+    if($p.ready.IsFaulted){[void]$p.ready.Exception}
+    $view=$p.view
+    if($view){
+        foreach($name in @($p.handlers.Keys)){
+            if(!$name){continue}
+            $remove='remove_'+$name
+            try{$view.CoreWebView2.$remove($p.handlers[$name])}
+            catch{Write-AvatarTrace $p 'unsubscribe' $_.Exception.GetType().Name}
+        }
+        $p.handlers=$null
+        try{$view.Dispose()}
+        catch{Write-AvatarTrace $p 'dispose-error' $_.Exception.GetType().Name;return}
+        if($view.Parent){$view.Parent.Children.Remove($view)}
+        $p.view=$null
+    }
+    if($p.win){
+        $p.win.Close()
+        $p.win=$null
+    }
+    Write-AvatarTrace $p 'released'
+    $p.ready=$null
+    $p.released=$true
+}
+function Stop-AvatarSurface($p){
+    if(!$p -or $p.stopping){return}
+    $p.stopping=$true
+    $p.url=''
+    Write-AvatarTrace $p 'stop'
+    [void]$script:retiringViews.Add($p)
+    Stop-PreviewHelper $p
+    if($p.view){
+        try{$p.view.Visibility='Collapsed'}catch{Write-AvatarTrace $p 'collapse' $_.Exception.GetType().Name}
+    }
+    if($p.win){
+        try{$p.win.ReleaseMouseCapture()}catch{Write-AvatarTrace $p 'capture' $_.Exception.GetType().Name}
+        try{if($p.win.ContextMenu){$p.win.ContextMenu.IsOpen=$false}}
+        catch{Write-AvatarTrace $p 'menu' $_.Exception.GetType().Name}
+        try{$p.win.Hide()}catch{Write-AvatarTrace $p 'hide' $_.Exception.GetType().Name}
+    }
+    Update-AvatarReleases
+}
+function Update-AvatarReleases {
+    foreach($item in $script:retiringViews.ToArray()){
+        try{Complete-AvatarRelease $item}
+        catch{Write-AvatarTrace $item 'release-error' $_.Exception.GetType().Name}
+        if($item.released){$script:retiringViews.Remove($item)}
+    }
+}
+function Wait-AvatarReleases {
+    if(!$script:retiringViews.Count){return}
+    # The panel frame has ended. Pump pending UI completions at exit only,
+    # with a hard deadline in case the runtime no longer responds.
+    $drain=[Windows.Threading.DispatcherFrame]::new()
+    $deadline=[datetime]::UtcNow.AddSeconds(3)
+    $pulse=[Windows.Threading.DispatcherTimer]::new()
+    $pulse.Interval=[TimeSpan]::FromMilliseconds(25)
+    $pulse.Add_Tick({
+        Update-AvatarReleases
+        if(!$script:retiringViews.Count -or [datetime]::UtcNow -ge $deadline){$drain.Continue=$false}
+    })
+    $pulse.Start()
+    try{[Windows.Threading.Dispatcher]::PushFrame($drain)}finally{$pulse.Stop()}
+    foreach($item in $script:retiringViews){Write-AvatarTrace $item 'exit-pending' 'timeout'}
 }
 function Stop-CenterPreview {
     $current=$script:centerPreview
@@ -492,10 +577,8 @@ function Stop-CenterPreview {
     $uiCenterStage.Opacity=0
     $uiStageLight.Fill='#9187C7'
     $uiStageEngine.Text='Live2D'
-    $uiCenterStage.Children.Clear()
+    if($current.view -or $current.helper){Stop-AvatarSurface $current}
     if($uiLiveQr.Visibility -ne 'Visible'){$uiLivePicture.Visibility='Visible'}
-    if($current.view){try{$current.view.Dispose()}catch{}}
-    Stop-PreviewHelper $current
     if(!$script:quitting){Write-State $script:state}
 }
 function Show-StagePlaceholder($mark,[string]$message){
@@ -506,6 +589,7 @@ function Show-StagePlaceholder($mark,[string]$message){
     Write-State $script:state
 }
 function Start-AvatarSurface($current,$entry,$stage){
+    $current.serial=++$script:surfaceSerial
     $current.phase='starting'
     $current.until=[datetime]::UtcNow.AddSeconds(40)
     Initialize-PreviewRuntime
@@ -522,11 +606,20 @@ function Start-AvatarSurface($current,$entry,$stage){
     $view.AllowExternalDrop=$false
     $view.IsHitTestVisible=$false
     [void]$stage.Children.Add($view)
-    $current.ready=$view.EnsureCoreWebView2Async($null)
+    Write-AvatarTrace $current 'attached'
 }
 function Update-AvatarSurface($p,$now){
+    if($p.stopping){return}
     if($now -ge $p.until){throw 'timeout'}
+    if($p.failed){throw 'runtime'}
     if($p.phase -eq 'starting'){
+        if(!$p.ready){
+            # A view removed before Loaded may never acquire its HWND.
+            if(!$p.view.IsLoaded -or !$p.view.IsVisible){return}
+            $p.ready=$p.view.EnsureCoreWebView2Async($null)
+            Write-AvatarTrace $p 'initialize'
+        }
+        if($p.ready.IsFaulted -or $p.ready.IsCanceled){throw 'runtime'}
         if(!$p.helper.task.IsCompleted){return}
         $result=$p.helper.task.Result|ConvertFrom-Json
         if($result.error -eq 'missing'){throw 'missing'}
@@ -534,6 +627,8 @@ function Update-AvatarSurface($p,$now){
         if(!$p.ready.IsCompleted){return}
         if($p.ready.Status -ne 'RanToCompletion'){throw 'runtime'}
         $core=$p.view.CoreWebView2
+        $p.browser=$core.BrowserProcessId
+        Write-AvatarTrace $p 'initialized'
         $core.Settings.AreDevToolsEnabled=$false
         $core.Settings.AreDefaultContextMenusEnabled=$false
         $core.Settings.AreHostObjectsAllowed=$false
@@ -541,12 +636,27 @@ function Update-AvatarSurface($p,$now){
         $core.Settings.IsZoomControlEnabled=$false
         $core.Settings.IsStatusBarEnabled=$false
         $core.IsMuted=$true
-        $core.Add_PermissionRequested({param($sender,$evt) $evt.State='Deny'})
-        $core.Add_NewWindowRequested({param($sender,$evt) $evt.Handled=$true})
-        $core.Add_DownloadStarting({param($sender,$evt) $evt.Cancel=$true})
-        $core.Add_NavigationStarting({param($sender,$evt)
-            if(!$p.url -or $evt.Uri -cne $p.url){$evt.Cancel=$true}
-        }.GetNewClosure())
+        $events=@{
+            PermissionRequested={param($sender,$evt) $evt.State='Deny'}
+            NewWindowRequested={param($sender,$evt) $evt.Handled=$true}
+            DownloadStarting={param($sender,$evt) $evt.Cancel=$true}
+            NavigationStarting={param($sender,$evt)
+                if($p.stopping -or !$p.url -or $evt.Uri -cne $p.url){$evt.Cancel=$true}
+            }.GetNewClosure()
+            ProcessFailed={param($sender,$evt)
+                if(!$p.stopping -and $evt.ProcessFailedKind -in @('BrowserProcessExited','RenderProcessExited')){
+                    $p.failed=$true
+                }
+            }.GetNewClosure()
+        }
+        $p.handlers=@{}
+        foreach($name in $events.Keys){
+            $type=$core.GetType().GetEvent($name).EventHandlerType
+            $handler=[Management.Automation.LanguagePrimitives]::ConvertTo($events[$name],$type)
+            $add='add_'+$name
+            $core.$add($handler)
+            $p.handlers[$name]=$handler
+        }
         $p.url=$result.url
         $p.phase='loading'
         $core.Navigate($p.url)
@@ -590,6 +700,7 @@ function Update-CenterPreview {
     $catalog=Join-Path $localRoot 'avatar\characters\characters.json'
     $mark=$script:activeId+'/'+[string]$entry.avatar+'/'+[IO.File]::GetLastWriteTimeUtc($catalog).Ticks
     if(!$p -or $p.mark -cne $mark){Start-CenterPreview $mark $entry;return}
+    if($p.failed){Show-StagePlaceholder $mark '预览已中断，重新进入通话中心可重试';return}
     if($p.phase -in @('static','ready')){
         $p.next=$now.AddSeconds(1)
         return

@@ -58,6 +58,56 @@ Write-Output 'preview-verified'
     assert.match(result.stdout,/preview-verified/);
   });
 
+test('retiring previews wait for the original task and never remove a replacement view',
+  {skip:process.platform!=='win32'},()=>{
+    const script=String.raw`
+$ErrorActionPreference='Stop'
+$tree=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'desktop/call-center.ps1').Path,[ref]$null,[ref]$null)
+foreach($node in $tree.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
+    $n.Name -in 'Stop-PreviewHelper','Stop-AvatarSurface','Update-AvatarReleases','Complete-AvatarRelease','Update-AvatarSurface'},$false)){
+    . ([scriptblock]::Create($node.Extent.Text))
+}
+function Write-AvatarTrace {}
+$script:retiringViews=[Collections.ArrayList]::new()
+foreach($case in 'unloaded','success','failed','cancelled'){
+    $children=[Collections.ArrayList]::new()
+    $view=[pscustomobject]@{Parent=@{Children=$children};Visibility='Visible';IsLoaded=$false;calls=0}
+    $view|Add-Member ScriptMethod Dispose {$this.calls++}
+    [void]$children.Add($view)
+    [void]$children.Add('new')
+    $p=@{view=$view;phase='starting';until=[datetime]::UtcNow.AddSeconds(10);url='old'}
+    Update-AvatarSurface $p ([datetime]::UtcNow)
+    if($p.ready){throw 'started before Loaded'}
+    if($case -ne 'unloaded'){
+        $completion=[Threading.Tasks.TaskCompletionSource[int]]::new()
+        $p.ready=$completion.Task
+    }
+    Stop-AvatarSurface $p
+    Stop-AvatarSurface $p
+    Update-AvatarSurface $p ([datetime]::MaxValue)
+    if($p.url -or $view.Visibility -ne 'Collapsed'){throw 'not retired'}
+    if($case -ne 'unloaded'){
+        if($view.calls -or $children.Count -ne 2 -or $retiringViews.Count -ne 1){throw 'premature disposal'}
+        switch($case){
+            'success' {$completion.SetResult(1)}
+            'failed' {$completion.SetException([Exception]::new('test'))}
+            'cancelled' {$completion.SetCanceled()}
+        }
+    }
+    Update-AvatarReleases
+    Update-AvatarReleases
+    Stop-AvatarSurface $p
+    if(!$p.released -or $p.view -or $p.ready -or $view.calls -ne 1 -or $retiringViews.Count -or
+        $children.Count -ne 1 -or $children[0] -ne 'new'){throw $case}
+}
+Write-Output 'released'
+`;
+    const result=spawnSync('powershell.exe',['-NoProfile','-NonInteractive','-STA','-EncodedCommand',
+      Buffer.from(script,'utf16le').toString('base64')],{cwd:projectRoot,windowsHide:true,encoding:'utf8',timeout:15000});
+    assert.equal(result.status,0,result.stderr);
+    assert.match(result.stdout,/released/);
+  });
+
 test('Windows PowerShell parses the panel and WPF binds every referenced control without starting QQ',
   {skip: process.platform !== 'win32'}, t => {
     // Parse the source as data. Do not execute the panel, load its state or show a window.

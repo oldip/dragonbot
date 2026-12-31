@@ -1646,6 +1646,7 @@ $timer.Add_Tick({
        Complete-CompanionLookup
        Update-CenterPreview
     }catch{Show-Feedback '面板暂时无法更新，请重试。' $true}
+    if($script:retiringViews.Count){Update-AvatarReleases}
     try{Update-DesktopPets}catch{
         Stop-PetListener
         Show-Feedback '桌宠暂时无法更新，已暂停语音唤醒。' $true
@@ -1909,6 +1910,7 @@ try {
   foreach($id in @($script:slots.Keys)){Stop-CompanionWorker $id}
   Stop-CompanionLookup
   Stop-CenterPreview
+  Wait-AvatarReleases
   $window.Close()
   Write-State 'stopped'
   $tray.Dispose()

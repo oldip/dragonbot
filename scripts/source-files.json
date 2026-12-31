@@ -249,6 +249,8 @@
   "tests/support/tts-fixture.ps1",
   "tests/support/tts-panel.ps1",
   "tests/support/voice-input.ps1",
+  "tests/support/webview-lifecycle.ps1",
+  "tests/support/webview-windows.ps1",
   "voice/live-breeze.py",
   "voice/live-irodori.py",
   "voice/live-vc.py",
