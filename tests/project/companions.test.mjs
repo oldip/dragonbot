@@ -70,7 +70,8 @@ test('Windows launches two simultaneous isolated bots, routes replies and surviv
         env:{...safeEnv(),LOCALAPPDATA:root,TEST_NODE:process.execPath},
         cwd:projectRoot,timeout:65000,windowsHide:true,encoding:'utf8'
       });
-    assert.equal(run.status,0,run.stderr);
+    const lastWait=run.stdout?.split(/\r?\n/).findLast(line=>line.startsWith('Wait-TestState '));
+    assert.equal(run.status,0,[run.error?.message,lastWait,run.stderr].filter(Boolean).join('\n'));
     assert.equal(readFileSync(join(root,'first.reply'),'utf8'),'主賬號回信');
     assert.equal(readFileSync(join(root,'second.reply'),'utf8'),'小满回信');
     assert.equal(readFileSync(join(root,'subscriber.reply'),'utf8'),'一起去看海。');

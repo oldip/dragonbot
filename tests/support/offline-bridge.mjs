@@ -5,6 +5,8 @@ import {Socket} from 'node:net';
 import {createInterface} from 'node:readline';
 import {appendFileSync,writeFileSync} from 'node:fs';
 import {basename,join} from 'node:path';
+import {createGroups} from '../../src/chat/groups.mjs';
+import {typingPause} from '../../src/chat/replies.mjs';
 
 const root=process.env.LOCALAPPDATA;
 if(!basename(root||'').startsWith('qq-workers-')||process.env.OPENAI_API_KEY||
@@ -61,6 +63,8 @@ globalThis.fetch=async(url,opts)=>{
   return Response.json({status:'completed',output:[{type:'message',content:[{text:JSON.stringify({out:'主账号回信'})}]}]});
 };
 globalThis.testBot=FakeBot;
+// Keep asynchronous turn handoffs and cancellation without waiting for human typing speed.
+globalThis.testGroups=options=>createGroups({...options,pause:(ms,signal)=>typingPause(Math.min(ms,20),signal)});
 globalThis.testSubscription=async (packet,options)=>{
   if(options.model!=='fixture-chat')throw Error('wrong subscription model');
   if(options.effort!=='high'||options.window!==360000)throw Error('wrong subscription effort or budget');
@@ -74,6 +78,8 @@ globalThis.testScan=({onSuccess})=>{
   return ()=>{};
 };
 registerHooks({resolve(specifier,context,next){
+  if(specifier==='./chat/groups.mjs')return {
+    shortCircuit:true,url:'data:text/javascript,export const createGroups=globalThis.testGroups'};
   if(specifier.endsWith('subscription/codex.mjs'))return {
     shortCircuit:true,url:'data:text/javascript,'+encodeURIComponent(`
       export async function checkSubscription(){

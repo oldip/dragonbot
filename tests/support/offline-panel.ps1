@@ -44,7 +44,7 @@ function Send-FixtureGroup($tag,$content){
         Wait-TestState {
             ($tag -eq 'whale' -or [IO.File]::Exists((Join-Path $env:LOCALAPPDATA "$tag-first.group"))) -and
             ($tag -eq 'astra' -or [IO.File]::Exists((Join-Path $env:LOCALAPPDATA "$tag-second.group")))
-        }
+        } "group $tag"
     }
 }
 function Test-SightPreferences($report,$active,$idle,$camera,$screen){
@@ -55,7 +55,10 @@ function Write-State($phase){}
 $script:working=@('thinking')
 $script:needsConnection=@('chooseBot','failed','loading','disconnected')
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $repo 'desktop\companions.ps1'))))
-function Wait-TestState($done){
+function Wait-TestState($done,$label){
+    # Preserve the last checkpoint even if the outer process timeout terminates PowerShell.
+    if(!$label){$label=($done.ToString().Trim() -split '\r?\n')[0]}
+    [Console]::Out.WriteLine("Wait-TestState line $($MyInvocation.ScriptLineNumber) - $label")
     $until=[datetime]::UtcNow.AddSeconds(15)
     do{
         Read-CompanionWorkers
