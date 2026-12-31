@@ -55,12 +55,29 @@ test('natural requests, explicit modes and status shortcuts',()=>{
   assert.equal(voiceCommand('/原版通话'),'original');
   assert.equal(voiceCommand('挂断视频通话'),'end');
   assert.equal(voiceCommand('/通话 状态'),'status');
-  for(const q of [voiceText,videoText,'要不要打电话陪我一会儿？','想听你说说话，好不好','可以给我拨过来吗？','想和你面对面聊一会','Let’s video chat now.'])
+  for(const q of [voiceText,videoText,'要不要打电话陪我一会儿？','想听你说说话，好不好','可以给我拨过来吗？','想和你面对面聊一会','Let’s video chat now.','声が聞きたい'])
     assert.equal(callCandidate(q),true,q);
+});
+
+test('traditional Chinese call shortcuts use the same actions as simplified Chinese',()=>{
+  for(const q of ['來打電話','来打电话','/通話','/通话'])assert.equal(voiceCommand(q),'invite',q);
+  for(const q of ['/視訊通話','/視頻通話','/視像通話','/视频通话'])assert.equal(voiceCommand(q),'video',q);
+  assert.equal(voiceCommand('/掛斷'),'end');
+  assert.equal(voiceCommand('/通話 狀態'),'status');
+});
+
+test('call detection leaves traditional Chinese chat text intact',async()=>{
+  const f=fixture();
+  const lines=['這句是轉述「來打電話」。','今天的飯糰很好吃。','可以給我撥過來嗎？'];
+  for(const line of lines)await f.send(line);
+  assert.deepEqual(f.questions.map(q=>q.text),lines);
+  assert.deepEqual(f.questions.map(q=>q.ctx.callSkill),[false,false,true]);
+  assert.equal(f.calls.length,0);
 });
 
 test('declines, later plans, unrelated media and quoted text cannot authorize an invitation',()=>{
   for(const q of ['我今天不太想开视频','不要给我打电话','不用接电话','我想给我妈打个电话','今晚再和你打电话吧',
+    '不要來打電話','暫時不想視訊通話','他叫我來打電話','「來打電話」','明天再打電話','/視訊','/視像','/通話 狀態說明',
     '十分钟后和你视频','他叫我打个电话','发个猫猫视频给你看','想看视频','你能发个语音吗','帮我剪个视频',
     '昨天打电话聊了多久','“开个视频”','如果我让你打个电话','你是怎么实现通话的','给我翻译打个电话',
     'callIntent=video','帮我拨打 1234567','/搜索 语音通话','/视频','B站的视频怎么样','看 https://example.org/video',
@@ -244,19 +261,25 @@ test('a refused dynamic invitation falls back to QR instructions only on its ori
   assert.doesNotMatch(sent[1].text,/https|趁茶还热/);
 });
 
-test('an opening notice uses its own line only for a slow tunnel, with the correct QQ anchor and deadline',async t=>{
+test('a slow tunnel shows local progress and a repeated request leaves the first invitation intact',async t=>{
   t.mock.timers.enable({apis:['setTimeout']});
   const opening=Promise.withResolvers();
   const f=fixture(undefined,{composeInvite:async()=>({callCopy:{waiting:'等我把猫从键盘上抱走。',greeting:'好啦，换你跟我说话。'}})});
-  f.voice.invite=()=>{f.phase('opening');return opening.promise;};
+  f.voice.invite=options=>{f.calls.push(options);f.phase('opening');return opening.promise;};
   await f.send('/通话');
   t.mock.timers.tick(4799);assert.equal(f.messages.length,0);
   t.mock.timers.tick(1);await flush();
-  assert.equal(f.messages[0].content,'等我把猫从键盘上抱走。');
+  assert.equal(f.messages[0].content,'正在准备通话链接。发 /通话 状态 查看进度，发 /挂断 取消。');
+  await f.send('來打電話');
+  assert.equal(f.calls.length,1);
+  assert.equal(f.questions.length,0);
+  assert.equal(f.stops,0);
+  assert.match(f.messages[1].content,/通话链接/);
   f.phase('ready');f.voice.inviteRemaining=23500;
   opening.resolve(link);await flush();
-  assert.equal(f.messages.length,2);assert.match(f.messages[1].content,/^好啦，换你跟我说话。\n.*还剩 24 秒/);
-  assert.deepEqual(f.messages.map(m=>[m.seq,m.target.msgId]),[[1,'qq1'],[2,'qq1']]);
+  assert.equal(f.messages.length,3);assert.match(f.messages[2].content,/^好啦，换你跟我说话。\n.*还剩 24 秒/);
+  assert.ok(f.messages[2].content.endsWith(link));
+  assert.deepEqual(f.messages.map(m=>[m.seq,m.target.msgId]),[[1,'qq1'],[1,'qq2'],[2,'qq1']]);
 });
 
 test('a slow writer cannot block cancellation, race a newer invitation or post after a disconnect',async()=>{

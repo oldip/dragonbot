@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {QQBot} from '@tencent-connect/qqbot-nodejs';
 import {dispatchEvent} from '@tencent-connect/qqbot-nodejs/protocol';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
+import {chineseFor} from '../../src/chinese.mjs';
 import {answer} from '../../src/chat/model.mjs';
 import {openVault} from '../../src/memory/vault.mjs';
 import {planReply,preview,pauseMs,typingPause,sendQQ} from '../../src/chat/replies.mjs';
@@ -30,6 +31,23 @@ function fixture(custom={}){
   function start(){const bot=createDialogue(config);bot.ready();return bot;}
   return {bot:start(),start,states,sent,pauses,requests,storage};
 }
+
+test('private text and new call turns use the companion script, but keep QQ commands and links literal',async()=>{
+  assert.equal(chineseFor({name:'Astra',id:'another'}),undefined);
+  for(const [profile,expected] of [[{id:'astra'},'廣東話和頭髮'],[{promptPreset:'whale'},'广东话和头发']]){
+    const chinese=chineseFor(profile);
+    const suffix=' OK /B站 回复 关 /中文通话 /B站 游戏 /声线 银月';
+    assert.equal(chinese.text('https://example.test/发'),'https://example.test/发');
+    let call;
+    const x=fixture({chinese,voiceFactory:hooks=>{call=hooks;},ask:async()=>({out:'广东话和頭髮'+suffix})});
+    await x.bot.handle(msg('你好呀'));
+    assert.equal(x.sent[0][1],expected+suffix);
+    assert.equal(x.storage.load().turns[0].assistant,expected+suffix);
+    await call.onCommit([{user:'广东话和頭髮',assistant:'廣東話和头发'}],await call.readContext());
+    const turn=x.storage.load().turns.at(-1);
+    assert.equal(turn.user,expected);assert.equal(turn.assistant,expected);
+  }
+});
 
 test('Pauses occur only for distinct, explicitly separated short messages',()=>{
   for(const out of ['早安','换行\n还在一条里','一\n二\n三','👩‍💻']){
@@ -168,6 +186,19 @@ test('Real SDK sends three replies with one incoming ID, unique sequences and me
   t.diagnostic('Observed gaps (ms) '+gaps.join(', '));
   assert.ok(gaps[0]>=500&&gaps[1]>=1950);
 });
+test('Only anchored group replies accept sequences four and five',async()=>{
+  const sent=[];
+  const bot={send:async packet=>({id:sent.push(packet.extra.msg_seq)}),sendText:async()=>({id:'push'})};
+  const group={scope:'group',targetId:'room',msgId:'original'};
+  for(const seq of [1,2,3,4,5])await sendQQ(bot,group,'test',seq);
+  for(const seq of [0,1.5,6,undefined])await assert.rejects(sendQQ(bot,group,'bad',seq),/sequence/);
+  for(const seq of [4,5])await assert.rejects(sendQQ(bot,msg('test').replyTarget,'bad',seq),/sequence/);
+  const push={scope:'group',targetId:'room'};
+  await assert.rejects(sendQQ(bot,push,'bad',1),/anchor/);
+  assert.equal((await sendQQ(bot,push,'test')).id,'push');
+  assert.deepEqual(sent,[1,2,3,4,5]);
+});
+
 test('One unconfirmed send stops the chain and never turns into a proactive push',async()=>{
   const requests=[];
   const fake={send:async b=>{requests.push(b);return {};},sendText:async()=>{throw Error('push');}};

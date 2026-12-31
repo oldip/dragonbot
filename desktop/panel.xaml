@@ -180,6 +180,8 @@
             <ControlTemplate.Triggers>
               <Trigger Property="Tag" Value="callMinutes"><Setter TargetName="Unit" Property="Text" Value="分钟"/></Trigger>
               <Trigger Property="Tag" Value="inviteMinutes"><Setter TargetName="Unit" Property="Text" Value="分钟"/></Trigger>
+              <Trigger Property="Tag" Value="groupQuiet"><Setter TargetName="Unit" Property="Text" Value="分钟"/></Trigger>
+              <Trigger Property="Tag" Value="groupLimit"><Setter TargetName="Unit" Property="Text" Value="次"/></Trigger>
               <Trigger Property="Tag" Value="asrPauseMs"><Setter TargetName="Unit" Property="Text" Value="毫秒"/></Trigger>
               <Trigger Property="Tag" Value="rvcIndexRate"><Setter TargetName="Unit" Property="Text" Value="%"/></Trigger>
               <Trigger Property="Tag" Value="rvcPitch"><Setter TargetName="Unit" Property="Text" Value="半音"/></Trigger>
@@ -195,6 +197,48 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <DataTemplate x:Key="GroupOpeningRow">
+      <Grid Margin="0,6,0,4">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <CheckBox HorizontalAlignment="Right" Style="{StaticResource Switch}" ToolTip="开关即时保存，开启后重新计算安静时间。"/>
+        <Grid HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,0,152,0">
+          <StackPanel x:Name="GroupHeading" Orientation="Horizontal">
+            <TextBlock x:Name="GroupTitle" Style="{StaticResource Label}" VerticalAlignment="Center" MaxWidth="252" TextTrimming="CharacterEllipsis"/>
+            <TextBlock x:Name="GroupCode" Style="{StaticResource Small}" Margin="8,0,3,0" VerticalAlignment="Center"/>
+            <Button x:Name="EditRemark" Style="{StaticResource Plain}" Content="备注" Padding="7,4" Foreground="#6251AB" ToolTip="设置本机备注，不会修改 QQ 群名。"/>
+          </StackPanel>
+          <StackPanel x:Name="RemarkEditor" Orientation="Horizontal" Visibility="Collapsed">
+            <Border Background="#F6F5FB" BorderBrush="#E1DEEF" BorderThickness="1" CornerRadius="8" Padding="8,0">
+              <TextBox x:Name="GroupRemark" MaxLength="48" Width="204" Height="30" VerticalContentAlignment="Center" BorderThickness="0" Background="Transparent"
+                       AutomationProperties.Name="本机群备注" ToolTip="清空后保存即可恢复 QQ 群名。"/>
+            </Border>
+            <Button x:Name="SaveRemark" Style="{StaticResource Tool}" Content="保存备注" Margin="7,0,0,0" Padding="9,4"/>
+            <Button x:Name="CancelRemark" Style="{StaticResource Plain}" Content="取消" Padding="9,4"/>
+          </StackPanel>
+        </Grid>
+        <TextBlock Style="{StaticResource Small}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,53,0" Text="允许主动开场"/>
+        <ComboBox x:Name="RoomMode" Grid.Row="1" HorizontalAlignment="Left" Margin="0,5,0,0" Width="114" Style="{DynamicResource CallPicker}"
+                  SelectedValuePath="Tag" ToolTip="切换参与群聊的伙伴。首次加入新伙伴需在原群验证。">
+          <ComboBoxItem Tag="both" Content="两位一起"/>
+          <ComboBoxItem Tag="astra" Content="仅银龙"/>
+          <ComboBoxItem Tag="whale" Content="仅大肥鱼"/>
+        </ComboBox>
+        <DockPanel Grid.Row="1" Margin="130,5,0,0">
+          <Button DockPanel.Dock="Right" x:Name="ApplyOpening" Style="{StaticResource Tool}" Content="保存" Height="34" Width="74"/>
+          <WrapPanel VerticalAlignment="Center">
+            <TextBlock Style="{StaticResource Small}" Text="安静间隔" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBox x:Name="QuietMinutes" Tag="groupQuiet" Style="{StaticResource CallNumber}" Width="100" Margin="0,0,22,0" AutomationProperties.Name="安静间隔（分钟）" ToolTip="1–1440 分钟。真人发言或调整间隔后重新计时。"/>
+            <TextBlock Style="{StaticResource Small}" Text="每天最多" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <TextBox x:Name="DailyLimit" Tag="groupLimit" Style="{StaticResource CallNumber}" Width="84" AutomationProperties.Name="每日开场上限（次）" ToolTip="每天可尝试开场 1–660 次。一轮对话算一次，实际发言受 QQ 额度限制。"/>
+          </WrapPanel>
+        </DockPanel>
+        <CheckBox x:Name="RepeatOpening" Grid.Row="2" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="0,5,96,0" Foreground="#555577" FontSize="13"
+                  Content="没有群友接话时，安静满间隔也可以再开一轮" VerticalContentAlignment="Center"/>
+        <Button x:Name="RemovePair" Grid.Row="2" HorizontalAlignment="Right" Style="{StaticResource Plain}" Foreground="#AC4055" Content="解除配对"
+                Padding="8,4" ToolTip="停止两位伙伴在这个群的回复和主动开场，保留其他群。"/>
+        <TextBlock x:Name="OpeningFeedback" Grid.Row="3" Style="{StaticResource Small}" Foreground="#6251AB" Margin="0,3,0,0"/>
+      </Grid>
+    </DataTemplate>
     <DataTemplate x:Key="RvcChoiceName">
       <TextBlock Text="{Binding}" MaxWidth="528" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding}"/>
     </DataTemplate>
@@ -395,7 +439,7 @@
         <RadioButton Name="UsageTab" Style="{StaticResource PageTab}" GroupName="Pages" AutomationProperties.Name="用量统计" ><StackPanel Orientation="Horizontal"><Viewbox Width="17" Height="17" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Data="M3 20 H21 M5 16 V11 M12 16 V4 M19 16 V8" Stroke="{Binding Foreground, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Control}}}" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas></Viewbox><TextBlock VerticalAlignment="Center" Text="用量统计"/></StackPanel></RadioButton>
         <RadioButton Name="SettingsTab" Style="{StaticResource PageTab}" GroupName="Pages" AutomationProperties.Name="偏好设置" ><StackPanel Orientation="Horizontal"><Viewbox Width="17" Height="17" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Data="M3 7 H7 M13 7 H21 M3 17 H12 M18 17 H21 M13 7 A3 3 0 1 1 7 7 A3 3 0 1 1 13 7 M18 17 A3 3 0 1 1 12 17 A3 3 0 1 1 18 17" Stroke="{Binding Foreground, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Control}}}" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas></Viewbox><TextBlock VerticalAlignment="Center" Text="偏好设置"/></StackPanel></RadioButton>
         <RadioButton Name="LiveTab" Style="{StaticResource PageTab}" GroupName="Pages" Margin="0,0,5,0" AutomationProperties.Name="通话中心" ><StackPanel Orientation="Horizontal"><Viewbox Width="17" Height="17" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="24" Height="24"><Path Data="M5 3 H8 L10 8 L7.5 10.5 Q9.5 14.5 13.5 16.5 L16 14 L21 16 V19 Q21 21 19 21 C11 21 3 13 3 5 Q3 3 5 3 Z" Stroke="{Binding Foreground, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Control}}}" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas></Viewbox><TextBlock VerticalAlignment="Center" Text="通话中心"/></StackPanel></RadioButton>
-        <RadioButton Name="QQTab" Style="{StaticResource PageTab}" GroupName="Pages" AutomationProperties.Name="QQ" ToolTip="QQ 绑定、私聊和语音回复">
+        <RadioButton Name="QQTab" Style="{StaticResource PageTab}" GroupName="Pages" AutomationProperties.Name="QQ" ToolTip="QQ 绑定、私聊、群聊管理和语音回复">
           <StackPanel Orientation="Horizontal">
             <Viewbox Width="17" Height="17" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False">
               <Canvas Width="24" Height="24"><Path Data="M6 4 H18 Q22 4 22 8 V14 Q22 18 18 18 H11 L5 22 V18 Q2 18 2 14 V8 Q2 4 6 4 Z M7 10 H17 M7 14 H12" Stroke="{Binding Foreground, RelativeSource={RelativeSource FindAncestor, AncestorType={x:Type Control}}}" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas>
@@ -539,6 +583,31 @@
               <Button Grid.Column="2" Name="Rebind" Style="{StaticResource Plain}" Content="重新扫码" Margin="0,0,10,0" VerticalAlignment="Center"/>
               <Button Grid.Column="3" Name="QQConnection" Style="{StaticResource Tool}" Content="绑定 QQ" MinWidth="92" Height="34" VerticalAlignment="Center"/>
             </Grid>
+          </Border>
+          <Border Name="GroupCard" Style="{StaticResource Card}" Margin="0,0,0,10" Padding="19,12,20,13">
+            <StackPanel>
+              <DockPanel>
+                <TextBlock Style="{StaticResource Label}" Text="群聊管理" VerticalAlignment="Center"/>
+                <TextBlock Name="GroupCount" Style="{StaticResource Small}" Margin="12,0,0,0" Text="已启用 0 个群" VerticalAlignment="Center"/>
+                <CheckBox Name="GroupProactive" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsEnabled="False" IsChecked="False"
+                          AutomationProperties.Name="新群默认主动开场" ToolTip="只用于下一次配对，不改变已配对的群。"/>
+                <TextBlock Style="{StaticResource Small}" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,10,0" Text="新群默认主动开场"/>
+              </DockPanel>
+              <StackPanel Name="GroupOpenings"/>
+              <TextBlock Text="请先征得群友同意，群聊文字会发给所选伙伴的模型。原账号重连后自动恢复。只有电脑面板能解除配对，全部停止会清除所有群配对。" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+              <TextBlock Name="GroupHint" Text="请先让所选伙伴连接 QQ。" TextWrapping="Wrap" Foreground="#6251AB" Margin="0,6,0,0"/>
+              <DockPanel Margin="0,9,0,0">
+                <Button Name="GroupStop" DockPanel.Dock="Right" Style="{StaticResource Plain}" Content="全部停止" IsEnabled="False" Margin="9,0,0,0" Height="34" ToolTip="取消待配对口令并忘记本机所有群配对，包括离线的账号。"/>
+                <Button Name="GroupPair" DockPanel.Dock="Right" Style="{StaticResource Tool}" Content="配对新群" IsEnabled="False" Height="34" AutomationProperties.HelpText="{Binding Text, ElementName=GroupHint}"/>
+                <ComboBox Name="GroupNewMode" DockPanel.Dock="Right" Style="{StaticResource CallPicker}" Width="114" Margin="0,0,8,0" SelectedValuePath="Tag" SelectedIndex="0"
+                          AutomationProperties.Name="新群参与伙伴" ToolTip="选择新群的伙伴，不影响已配对群。">
+                  <ComboBoxItem Tag="both" Content="两位一起"/>
+                  <ComboBoxItem Tag="astra" Content="仅银龙"/>
+                  <ComboBoxItem Tag="whale" Content="仅大肥鱼"/>
+                </ComboBox>
+                <TextBlock Name="GroupState" Style="{StaticResource Small}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,10,0"/>
+              </DockPanel>
+            </StackPanel>
           </Border>
           <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="0,4">
             <StackPanel Name="QQChatOptions">

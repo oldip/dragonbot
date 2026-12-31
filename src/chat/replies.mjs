@@ -83,7 +83,8 @@ export async function typingPause(ms,signal){
 // sequence on each part. Never fall back to a proactive push after a failure.
 export async function sendQQ(bot,target,content,sequence){
   if(target.msgId){
-    if(!Number.isInteger(sequence)||sequence<1||sequence>maxParts)throw new Error('invalid sequence');
+    const limit=target.scope==='group'?5:maxParts;
+    if(!Number.isInteger(sequence)||sequence<1||sequence>limit)throw new Error('invalid sequence');
     const receipt=await bot.send({target,msgType:0,content,extra:{msg_seq:sequence}});
     if(!receipt?.id)throw new Error('unconfirmed reply');
     return receipt;

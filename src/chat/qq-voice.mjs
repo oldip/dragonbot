@@ -1,4 +1,30 @@
 import {MediaFileType} from '@tencent-connect/qqbot-nodejs';
+import {isVoiceAttachment} from '@tencent-connect/qqbot-nodejs/protocol';
+import {downloadQQ} from './vision.mjs';
+import {transcribeVoice} from './voice-note.mjs';
+
+export function voiceAttachment(msg){
+  // Quoted messages live in msgElements. Only listen to the current voice note.
+  const item=msg.attachments[0];
+  if(item&&(item.voice_wav_url||item.asr_refer_text||isVoiceAttachment(item)))return item;
+}
+
+export async function readVoiceAudio(item,{token,request=fetch,transcribe=transcribeVoice,model,signal}){
+  const limit=10*1024*1024;
+  if(Number(item.size)>limit)return '';
+  for(const url of new Set([item.voice_wav_url,item.url])){
+    if(!url||signal?.aborted)continue;
+    let bytes;
+    try{
+      bytes=await downloadQQ({url},limit,token,request,signal);
+      const text=(await transcribe(bytes,{model,signal})).trim();
+      if(text)return text;
+    }catch{
+      // The converted WAV can expire separately from the original recording.
+    }finally{bytes?.fill(0);}
+  }
+  return '';
+}
 
 // Only the local speech worker's short base64 clips are eligible for a single
 // in-memory upload. Never accept a media URL, disk path or caller-supplied name.

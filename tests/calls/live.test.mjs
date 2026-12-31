@@ -6,6 +6,7 @@ import {randomBytes} from 'node:crypto';
 import {createCalls,voiceCommand,fallback,hasCallLink,inviteText} from '../../src/calls/live.mjs';
 import {liveSession,transcriptLedger,connectLive} from '../../src/calls/live-model.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
+import {chineseFor} from '../../src/chinese.mjs';
 import {persona} from '../../src/chat/persona.mjs';
 import {initial} from '../../src/memory/memory.mjs';
 import {createRequire} from 'node:module';
@@ -38,6 +39,19 @@ async function server(t,options={}){
     advance:n=>time+=n,get issued(){return issued;},get closed(){return closed;},
     get aborted(){return aborted;},get live(){return connection;},token};
 }
+
+test('per-companion conversion uses a local dictionary on the actual call page',async t=>{
+  const chinese=chineseFor({id:'astra'});
+  const g=await server(t,{chinese});
+  const html=await (await fetch(g.origin)).text();
+  assert.ok(html.includes('/opencc.js')&&html.indexOf('/opencc.js')<html.indexOf('/phone.js'));
+  const prefs=await (await g.check()).json();
+  assert.equal(typeof prefs.chinese,'boolean');
+  assert.deepEqual(prefs.chineseScript,chinese.options);
+  const lib=await fetch(g.origin+'/opencc.js');
+  assert.equal(lib.status,200);
+  assert.equal(await lib.text(),chinese.browser.toString());
+});
 
 test('a QR and a repeated QQ invitation share one original deadline even after a settings change',async t=>{
   let inviteMinutes=2,deadline,wait;
@@ -192,6 +206,21 @@ test('unconfirmed public route never generates a live invitation',async()=>{
   assert.deepEqual(phases,['opening','failed']);
   assert.equal(detached,true);
   assert.equal(calls.busy,false);
+});
+test('a dropped connector or setup deadline reports failure, not a user cancellation',async()=>{
+  for(const cause of ['exit','timeout']){
+    let time=100000,disconnect;
+    const phases=[];
+    const calls=createCalls({now:()=>time,onStatus:s=>phases.push(s),
+      expose:async({onExit})=>{disconnect=onExit;return {origin:testHost,stop(){}};},
+      verify:async()=>{
+        if(cause==='timeout')time+=149000;
+        else {disconnect();throw Error('aborted');}
+      }});
+    await assert.rejects(calls.invite(),/tunnel/);
+    assert.deepEqual(phases,['opening','failed']);
+    assert.equal(calls.busy,false);
+  }
 });
 test('a cancelled setup cannot publish an old invitation or write back a turn',async()=>{
   let resume,disposed=0;

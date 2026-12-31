@@ -151,6 +151,7 @@ function chatPayload(history,text,context={}){
     (tracking?'\n参考资料中只有一件到期话题。合适才自然接上，别生硬追问或顺带盘问其他事情。只有本轮确实聊到了这件事或对方已明确交代结果时才把 followedUp 写成 true。聊别的、沉默、发链接或调用工具时写 false。':'');
   const current=vision?[{type:'input_text',text:text||'分享给你看看。'},...context.images]:text;
   const data={本地时间:time,本轮长期记忆摘选:notes.map(n=>({编号:n.ref,手动:n.pinned,内容:n.text})),可跟进的话题:topic,上一次主动发过的内容:previous};
+  if(context.voiceNote)data.消息来源='QQ 私聊语音转写，可能有听错的字。只收到文字，无法判断原声的音色或音量。';
   if(context.callSummary)data.上次通话摘要=context.callSummary;
   if(context.subscriptionView)data.当前分享画面=context.subscriptionView;
   if(context.callRecall)data.相关旧对话摘录=context.callRecall;

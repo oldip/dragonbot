@@ -7,6 +7,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {createCalls} from '../../src/calls/live.mjs';
 import {asrAvailable,asrFiles,asrManifest,localSession,maxPcm,qwenAsr,qwenAsrFiles,senseAsr,startAsr} from '../../src/calls/local-asr.mjs';
 import {speechSamples} from '../../src/calls/local-asr-gate.mjs';
+import {chineseFor} from '../../src/chinese.mjs';
 import {parseCompanion,installCompanion} from '../../src/companion.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {answer} from '../../src/chat/model.mjs';
@@ -557,6 +558,26 @@ test(service+' local ASR accepts only an active view and disabling memory still 
   assert.deepEqual(f.commits,[]);
 });
 }
+
+test('local speech controls see raw ASR before script conversion for the text model',async()=>{
+  for(const [profile,expected] of [[{id:'astra'},'頭髮和廣東話 OK'],[{promptPreset:'whale'},'头发和广东话 OK']]){
+    const heard=[],words=['头','发和廣東話 OK'];
+    let call,sent;
+    const bot=createDialogue({owner:'fixture',chinese:chineseFor(profile),report:()=>{},
+      openStorage:()=>({load:()=>initial(Date.now()),save(){}}),
+      voiceFactory:hooks=>{call=hooks;return {stop(){}};},
+      ask:async(history,text)=>{sent=text;return {out:'OK'};}});
+    bot.ready();
+    const s=localSession({signal:new AbortController().signal,
+      recognizer:{recognize:()=>words.shift()},hybrid:{listen:e=>heard.push(e.delta)}});
+    const box={openAudio:async()=>Buffer.alloc(3600)};
+    for(const seq of [1,2])assert.ok(await s.hear({seq,phrase:1,more:seq===1},box));
+    assert.deepEqual(heard,['头发和廣東話 OK']);
+    await call.delegate({question:heard[0],history:[],alive:()=>true,hybrid:true});
+    assert.equal(sent,expected);
+    bot.disconnect();
+  }
+});
 
 test('closing a local session cancels an in-flight recognition result without committing any transcript',async()=>{
   const ac=new AbortController(),work=Promise.withResolvers(),input=Buffer.alloc(3600,4);

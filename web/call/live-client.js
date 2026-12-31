@@ -1456,6 +1456,7 @@ async function init(){
     asrPauseMs=localAsr?result.asrPauseMs:undefined;
     sightTiming=subscription||localAsr?result.sightTiming:undefined;
     labelCompanion(result.companionName);
+    if(result.chineseScript)subtitles.setChinese(result.chineseScript);
     expiry=Date.now()+result.remaining;
     topics.configure(result.topics);
     $('topics').setAttribute('aria-checked',String(topics.enabled));

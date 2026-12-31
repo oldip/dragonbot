@@ -181,7 +181,7 @@ $script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','invite
 $script:rvcStatNames=@('rvcModel','rvcIndex','rvcIndexRate','rvcPitch','rvcReady')
 $script:statNames+=$script:rvcStatNames
 $script:statNames+=@('chatSource','callSource','auxSource','localAsr','asrModel','asrPauseMs','senseLanguage')
-$script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceCaption','qqVoiceIssue','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
+$script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceCaption','qqVoiceIssue','qqVoiceSource','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
 # Keep the usual Windows caption behavior while drawing the header into the title bar.
 $chrome=[Windows.Shell.WindowChrome]::new()
 $chrome.GlassFrameThickness='0'
@@ -326,7 +326,7 @@ function Update-QQControls([bool]$canEdit) {
     $scanning=$script:slots[$script:activeId].scanning
     $uiQQChatOptions.IsEnabled=$online
     $uiQQVoiceCard.IsEnabled=$online
-    $uiPrivacyBadge.Text=if($online){'仅本人私聊'}else{'记忆本机加密'}
+    $uiPrivacyBadge.Text=if($online){'私聊限本人'}else{'记忆本机加密'}
     $uiCancelBinding.Visibility=if($scanning){'Visible'}else{'Collapsed'}
     $uiRebind.Visibility=if($bound -and $script:connected){'Visible'}else{'Collapsed'}
     $uiRebind.IsEnabled=$canEdit -and !$script:pendingUpdate

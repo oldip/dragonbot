@@ -19,9 +19,10 @@ function mediaUrl(source){
   u.protocol='https:';
   return u;
 }
-async function download(item,limit,token,request){
+export async function downloadQQ(item,limit,token,request,cancel){
   let url=mediaUrl(item.url);
-  const signal=AbortSignal.timeout(15000);
+  const timeout=AbortSignal.timeout(15000);
+  const signal=cancel?AbortSignal.any([cancel,timeout]):timeout;
   let authorized=false;
   for(let attempt=0;attempt<4;attempt++){
     // No QQ token on redirects or third-party hosts. Try signed URLs as-is first.
@@ -116,7 +117,7 @@ export async function readPictures(items,{token,request=fetch,ffmpeg=process.env
     for(const [i,item] of items.entries()){
       const limit=Math.min(maxFile,remaining);
       if(Number(item.size)>limit)throw large();
-      const bytes=await download(item,limit,token,request);
+      const bytes=await downloadQQ(item,limit,token,request);
       remaining-=bytes.length;
       const type=imageType(bytes);
       const frames=type==='gif'?await gifFrames(bytes,ffmpeg):[asData(type,bytes)];

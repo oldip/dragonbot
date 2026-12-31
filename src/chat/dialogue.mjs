@@ -27,7 +27,8 @@ function pictureSummary(response){
   const scene=response?.scene;
   return typeof scene==='string'&&!sensitive(scene)?scene.slice(0,180):'';
 }
-export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepCalls=false,voiceReplies,rvc,canConvert,captionModels=captionMenu(companion),ttsVoices=[],voiceChanges,silverVoice=null,frostVoice=null,sugarVoice=null,ask,count,summarize,reviewCall,judge,contextPolicy,search,exa,readExa,composeSearch,composeInvite,publishSources=()=>{},report,openStorage,readImages,recall=createRecall(),now=Date.now,pause=typingPause,onNativeMenu}){
+export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,allowDeepCalls=false,voiceReplies,rvc,canConvert,captionModels=captionMenu(companion),ttsVoices=[],voiceChanges,silverVoice=null,frostVoice=null,sugarVoice=null,ask,count,summarize,reviewCall,judge,contextPolicy,search,exa,readExa,composeSearch,composeInvite,publishSources=()=>{},report,openStorage,readImages,readVoice,recall=createRecall(),now=Date.now,pause=typingPause,onNativeMenu}){
+  const display=chinese?.text??(text=>text);
   const profiles=[silverVoice,frostVoice,sugarVoice];
   const translators=new Map(captionModels.filter(c=>c.translator).map(c=>[c.id,c.translator]));
   // Resolve old auto preferences without saving a permanent pin to this service.
@@ -39,7 +40,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     return prefs;
   }
   let session=[],lastLinks=[],calls=0,tokens=0,handled=0,pending=0,queue=Promise.resolve(),lastWarning=0;
-  let lastHits=0,data,storage,fault=false,online=false,busy=false,serial=0,outbound;
+  let lastHits=0,data,storage,fault=false,online=false,busy=false,serial=0,outbound,listening;
   let bubbles=0,searches=0,exaCalls=0,webCalls=0,typing=null,generation=0;
   const seen=new Set(),recent=[];
   const pin=owner?'':String(randomInt(10000000,100000000));
@@ -53,7 +54,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   let running=false,qqState,profileGeneration=0;
   const canCall=()=>running&&!!data&&!fault;
   const canChat=()=>online&&!!owner&&canCall();
-  let qqVoiceIssue='';
+  let qqVoiceIssue='',qqVoiceSource='';
   // Older vaults followed the call's Japanese voice. Each language can
   // keep following its own call setting or pin a different local speaker.
   const voiceLanguage=()=>data?.qqVoiceLanguage==='zh'?'zh':'ja';
@@ -152,6 +153,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   }
   const allowVoiceWeb=()=>webMode(data)==='auto'&&searchEngine(data)==='exa'&&!!exa&&!!readExa;
   const voice=voiceFactory?.({
+    chinese,
     callDefaults:()=>canCall()?callPreferences():{callMode:'live',cameraMode:'off'},
     callTuning:()=>tuning(canCall()?data:null),
     conversionSettings:()=>canCall()?rvcSelection(data,rvc):null,
@@ -174,7 +176,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       pending++;
       queue=queue.then(()=>{
         if(!canCall()||from.stamp!==privacyVersion||from.connection!==profileGeneration)return;
-        const useful=callTurns(turns);
+        const useful=callTurns(turns,display);
         if(!useful.length)return;
         // Calls made before pairing or while QQ is paused may add memories,
         // but must not queue private follow-ups for a future QQ login.
@@ -303,7 +305,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       if(local)ctx.beforeCall=messages.length;
       messages.push(...transcript(heard));
       calls++;
-      const result=await ask(messages,question,ctx);
+      // Speech controls and privacy checks need the original transcription.
+      const prompt=hybrid?display(question):question;
+      const result=await ask(messages,prompt,ctx);
       tokens+=result.tokens||0;
       if(!ok())return '';
       if(!result.searchQuery){
@@ -311,7 +315,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         return hybrid?result:result.out;
       }
       const query=ctx.web.plan&&validateQuery(result.searchQuery);
-      if(!query||!allowVoiceWeb()||query===question.trim())return '';
+      if(!query||!allowVoiceWeb()||query===question.trim()||query===prompt.trim())return '';
       try{
         const found=await lookup(query,ctx.time,'chat',()=>ok()&&allowVoiceWeb());
         if(!ok()||!allowVoiceWeb()||!found.verified)return '';
@@ -319,7 +323,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
         if(lastLinks.length)publishSources(lastLinks);
         if(hybrid){
           calls++;
-          const final=await ask(messages,question,{...ctx,web:{reason:'off'},facts:found.plain?.slice(0,850)});
+          const final=await ask(messages,prompt,{...ctx,web:{reason:'off'},facts:found.plain?.slice(0,850)});
           tokens+=final.tokens||0;
           return ok()?final:'';
         }
@@ -345,6 +349,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
             calls++;
             const response=await reviewCall(input);
             tokens+=response?.tokens||0;
+            if(typeof response?.summary==='string')return {...response,summary:display(response.summary)};
             return response;
           }});
       }catch{/* Keep the original exchanges even when extraction fails. */}
@@ -417,7 +422,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     let seq=0,notice;
     const passive=async text=>{
       if(!allowed())return;
-      await send(msg.replyTarget,text,++seq);
+      await send(msg.replyTarget,display(text),++seq);
       if(seq===1)handled++;
       bubbles++;
     };
@@ -427,7 +432,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     // Do not hold up other private messages (including /挂断) while DNS propagates.
     const timer=msg?setTimeout(()=>{
       if(allowed()&&!lifetime?.aborted&&voice.phase==='opening')
-        notice=passive(copy?.waiting||'通话还在准备中，稍等一下。').catch(()=>{});
+        notice=passive('正在准备通话链接。发 /通话 状态 查看进度，发 /挂断 取消。').catch(()=>{});
     },4800):null;
     try{
       const opening=voice.invite({accelerated,video,...(preferred?{preferred}:{})});
@@ -477,7 +482,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       if(remaining===0)return;
       const invitation=inviteText(url,{greeting:copy?.greeting,autoCamera:cameraOn(callPreferences().cameraMode,video),remaining});
       if(msg)await passive(invitation);
-      else await send({scope:'c2c',targetId:owner},invitation);
+      else await send({scope:'c2c',targetId:owner},display(invitation));
       report('liveDelivery',{delivery:'sent'});
     }catch(e){
       const rejected=rejectedLink(e);
@@ -556,7 +561,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       chatSource:companion.chatSource,callSource:companion.callSource,auxSource:companion.auxSource,localAsr:companion.localAsr,
       chatModel:chatLabel(companion),callAvailable:!!voice,...callPreferences(),...tuning(data),autoRecord:recordingMode(data?.autoRecord),
       ...rvcState(),
-      ...speech,qqVoice:qqVoiceOn(),qqVoiceCaption:withCaption(),qqVoiceReady:voiceReady(speech),qqVoiceIssue,qqVoicePhase:voiceReplies?.phase??'off',
+      ...speech,qqVoice:qqVoiceOn(),qqVoiceCaption:withCaption(),qqVoiceReady:voiceReady(speech),qqVoiceIssue,qqVoiceSource,qqVoicePhase:voiceReplies?.phase??'off',
       voiceChoice:effectiveVoice(data,...profiles),hasSilver:!!silverVoice,hasFrost:!!frostVoice,hasSugar:!!sugarVoice,
       result:data?.lastResult??'',...extra});
   }
@@ -681,6 +686,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   }
   function dropTransport(){
     cancelDelivery();
+    listening?.abort();
     lastLinks=[];online=false;
     generation++;
     serial++;
@@ -709,7 +715,8 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     data.callSummary=null;data.pendingCalls=[];data.callReviewFailed=false;
   }
   async function reply(msg,value,{split=false,version=serial,connection=generation,checkpoint,withoutLinks,spoken}={}){
-    const {parts,natural,late}=planReply(value,split&&version===serial);
+    const {parts:raw,natural,late}=planReply(value,split&&version===serial);
+    const parts=raw.map(display);
     let firstSeq=1;
     if(spoken&&parts.length===1&&version===serial&&canChat()&&!voice?.busy){
       const ctl=typing=new AbortController();
@@ -757,7 +764,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       try{await send(msg.replyTarget,confirmed,i+firstSeq);}
       catch(e){
         if(!withoutLinks||parts.length!==1||!rejectedLink(e)||connection!==generation)throw e;
-        confirmed=withoutLinks;
+        confirmed=display(withoutLinks);
         await send(msg.replyTarget,confirmed,2);
       }
       if(i===0)handled++;
@@ -892,10 +899,11 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
   }
   async function receive(msg,id,version,connection){
     if(outbound)await outbound;
+    const note=msg.attachments?.length===1?(await import('./qq-voice.mjs')).voiceAttachment(msg):null;
     if(connection!==generation||owner&&owner!==id)return;
-    const text=String(msg.content??'').trim();
+    let text=String(msg.content??'').trim();
     if(!owner){
-      if(text.replace(/\s/g,'')!=='绑定'+pin)return;
+      if(note||text.replace(/\s/g,'')!=='绑定'+pin)return;
       owner=id;
       setOwner(owner);
       load();
@@ -910,6 +918,28 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     delay(data,now());
     const images=pictures(msg);
     const priorQuestion=callQuestion;callQuestion=null;
+    if(note){
+      const model=tuning(data).asrModel;
+      text='';
+      if(readVoice&&(note.voice_wav_url||note.url)){
+        state('thinking');
+        listening=new AbortController();
+        try{text=(await readVoice(note,{model,signal:listening.signal})).trim();}
+        catch{text='';}
+        finally{listening=null;}
+        if(connection!==generation)return;
+      }
+      qqVoiceSource=text?model:'unavailable';
+      if(!text&&typeof note.asr_refer_text==='string'){
+        text=note.asr_refer_text.trim();
+        if(text)qqVoiceSource='qq';
+      }
+      if(!text||/^[／/]/.test(text)){
+        await reply(msg,text?'指令请用文字或菜单发送。':'这条语音没听清，能再说一次或发文字吗？',{version,connection});
+        return state('online');
+      }
+      text=display(text);
+    }
     if(hasCallLink(text)){
       await reply(msg,'这是私人通话链接，别转发哦。想重新接通，先发 /挂断，再发 /通话。',{version,connection});
       return state('online');
@@ -957,7 +987,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     // Only the next verified owner message may accept a recent question.
     // QQ puts the quoted message in msgElements on type 103.
     const quoted=msg.msgType===103||msg.refMsgIdx||msg.messageReference||msg.message_reference;
-    if(!voice&&!images.length&&!quoted&&voiceCommand(text)){
+    if(!voice&&!note&&!images.length&&!quoted&&voiceCommand(text)){
       await reply(msg,'在电脑的「伙伴管理 → 模型与密钥」选订阅通话，或填入 OpenAI 通话密钥就能打电话。',{version,connection});
       state('online');return;
     }
@@ -971,9 +1001,9 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     }
     const secret=looksSecret(text);
     const priorWeb=data.webMode;
-    const web=secret||text.length>6000?{}:webPlan(data,text,!!images.length,searches);
+    const web=note?{reason:'off'}:secret||text.length>6000?{}:webPlan(data,text,!!images.length,searches);
     if(bili&&priorWeb!==data.webMode)bili.changed({...data,webMode:priorWeb},data);
-    const video=bili&&!secret&&!images.length?biliIntent(text,web):null;
+    const video=bili&&!note&&!secret&&!images.length?biliIntent(text,web):null;
     if(video)return watchBili(msg,video,version,connection);
     if(web.repeat&&lastLinks.length){
       const cached=repeatSources(lastLinks);
@@ -983,6 +1013,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     }
     let local=secret?'这条看起来含有密钥，我没有把它传给模型。请撤销已暴露的密钥。':
       text.length>6000?'消息有点长，分成几条再发给我吧。':
+      note?null:
       !text&&!images.length?'这条没收到可读的文字或图片。如果是表情包，试试从相册发原图。':
       text==='/人格'?introduction():
       text==='/上下文'?describeContext()+'\n按输入用量整理，保留最新的完整问答。发 /摘要 查看整理结果，/清空 会清除原话和摘要，保留长期记忆。':
@@ -1017,6 +1048,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     lastLinks=[];
     const choice=images.length||web.direct||sensitive(text)?null:dueFollowUp(data,ms);
     const ctx=context(data,ms,'chat',choice);
+    if(note)ctx.voiceNote=true;
     if(qqVoiceOn()&&voiceReady()&&!voice?.busy&&!text.startsWith('/')&&!sensitive(text)&&!web.direct){
       ctx.qqVoice=true;
       ctx.qqVoiceLanguage=voiceLanguage();
@@ -1133,7 +1165,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       if(sources.length)publishSources(sources);
     }
     if(kept&&!searching&&!images.length){
-      if(choice&&response.followedUp===true&&(confirmed||spoken&&delivered===response.out))
+      if(choice&&response.followedUp===true&&(confirmed||spoken&&delivered===display(response.out)))
         removeFollowUp(data,choice);
       if(learn(data,text,response,now(),ctx.notes))await recall.sync(data);
     }
@@ -1174,6 +1206,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
     return {text:answer.out,key,links:answer.links};
   }
   async function push(text,test,share,followed){
+    text=display(text);
     // Reserve BEFORE the network call. A timeout or crash cannot trigger a second push.
     data.waiting=true;data.lastResult='pending';data.lastPush=now();
     if(!test)data.pushed++;
@@ -1260,7 +1293,7 @@ export function createDialogue({owner,setOwner,send,bili,voiceFactory,allowDeepC
       // A reply, disconnect, sleep or quiet hours cancel the entire idea.
       if(!live())return current()&&state('online');
       let text=share?.text??result?.out?.trim()??'';
-      if(!share&&(sensitive(text)||Array.from(text).length>160||text===data.previous))text='';
+      if(!share&&(sensitive(text)||Array.from(text).length>160||display(text)===display(data.previous)))text='';
       if(!text&&test)text='主动私聊测试～碳基工程师写出了自己的接班人，那谁来负责给我接梗？';
       if(!text)return state('online');
       outbound=push(text,test,share,result?.followedUp===true?choice:null);

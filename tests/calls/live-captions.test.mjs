@@ -2,8 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
+import {chineseFor} from '../../src/chinese.mjs';
 
-function page(){
+function page(chinese){
   const element=()=>({
     children:[],dataset:{},attrs:{},textContent:'',
     append(...kids){for(const k of kids){k.parentNode=this;this.children.push(k);}},
@@ -40,14 +41,31 @@ function page(){
     };
     return node;
   }};
+  if(chinese)runInNewContext(chinese.browser.toString(),window);
   runInNewContext(readFileSync(new URL('../../web/call/live-captions.js',import.meta.url),'utf8'),{window,document});
   const cc=window.AstraCaptions();
+  if(chinese)cc.setChinese(chinese.options);
   const send=(input,text,n,id=String(n))=>cc.fragment({type:'session.'+(input?'input':'output')+'_transcript.delta',
     delta:text,event_id:id,start_ms:n,end_ms:n+100});
   const rows=()=>list.children.map(p=>p.children.map(k=>k.textContent));
   cc.visible(true);
   return {cc,send,scroll,latest,expand,shell,rows,reflow(height){line=height;resize();}};
 }
+
+test('script follows the companion on both sides without breaking raw partial matches or Japanese speech',()=>{
+  const {cc,send,rows}=page(chineseFor({id:'astra'}));
+  send(true,'头',0);send(true,'发变长了，hello',120);
+  cc.confirm('发变长了，hello',220);
+  cc.phrase('a','髪が綺麗ですね。');
+  assert.equal(rows()[1][1],'髪が綺麗ですね。');
+  cc.phrase('a','头发真漂亮。',true);
+  assert.deepEqual(rows().map(r=>r[1]),['頭髮變長了，hello','頭髮真漂亮。']);
+  assert.equal(cc.liveText(),'你　頭髮變長了，hello\nAstra　頭髮真漂亮。');
+  const fish=page(chineseFor({promptPreset:'whale'}));
+  fish.cc.confirm('我講廣東話，OK？',110,false,1);
+  fish.cc.phrase('b','聽到了。');
+  assert.deepEqual(fish.rows().map(r=>r[1]),['我讲广东话，OK？','听到了。']);
+});
 test('moving captions between the bottom and sidebar preserves the sentence being read or follows live',()=>{
   const {scroll,send,latest,reflow}=page();
   for(let i=0;i<40;i++)send(i%2===0,'句'+i,i*300);

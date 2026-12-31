@@ -24,7 +24,9 @@
     "@tencent-connect/qqbot-nodejs": "1.1.0",
     "fflate": "0.8.2",
     "https-proxy-agent": "8.0.0",
+    "opencc-js": "1.4.2",
     "qrcode-terminal": "0.12.0",
+    "silk-wasm": "3.7.1",
     "undici": "7.30.5",
     "ws": "8.23.2"
   }

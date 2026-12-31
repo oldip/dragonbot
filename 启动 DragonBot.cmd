@@ -2,6 +2,7 @@
 setlocal DisableDelayedExpansion
 set "NODE_OPTIONS="
 set "NODE_PATH="
+set "NODE_USE_SYSTEM_CA=1"
 set "ASTRA_QQ_DIR=%~dp0desktop"
 set "ASTRA_QQ_BACKGROUND="
 if /i "%~1"=="--background" set "ASTRA_QQ_BACKGROUND=yes"

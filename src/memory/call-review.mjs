@@ -6,10 +6,10 @@ import {mergeFollowUps} from './follow-ups.mjs';
 const reviewPolicy={...limits,batchTokens:24_000,summaryChars:720};
 const safe=s=>typeof s==='string'&&!!s.trim()&&!sensitive(s)&&
   !/trycloudflare\.com|data:(?:audio|image)\/|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/i.test(s);
-export function callTurns(turns){
+export function callTurns(turns,display=text=>text){
   if(!Array.isArray(turns))return [];
   return savedTurns(turns.filter(t=>safe(t?.user)&&safe(t?.assistant))
-    .map(({user,assistant})=>({user,assistant,source:'call'})));
+    .map(({user,assistant})=>({user:display(user),assistant:display(assistant),source:'call'})));
 }
 
 // The encrypted vault already contains the text. Keep just its range and a

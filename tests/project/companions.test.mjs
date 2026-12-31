@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {join} from 'node:path';
@@ -71,9 +71,27 @@ test('Windows launches two simultaneous isolated bots, routes replies and surviv
         cwd:projectRoot,timeout:65000,windowsHide:true,encoding:'utf8'
       });
     assert.equal(run.status,0,run.stderr);
-    assert.equal(readFileSync(join(root,'first.reply'),'utf8'),'主账号回信');
+    assert.equal(readFileSync(join(root,'first.reply'),'utf8'),'主賬號回信');
     assert.equal(readFileSync(join(root,'second.reply'),'utf8'),'小满回信');
     assert.equal(readFileSync(join(root,'subscriber.reply'),'utf8'),'一起去看海。');
+    const rounds=[['chat','来聊布丁吧','布丁要凍一點。','我想加点焦糖。'],
+      ['astra','布丁要冷藏吗','布丁要凍一點。',null],['whale','布丁配什么酱',null,'我想加点焦糖。'],
+      ['again','今晚看星星吧','星星在雲後。','我等云散。']];
+    for(const [tag,text,astra,whale] of rounds)for(const id of ['first','second']){
+      const human={speaker:'群友1',text},msgId=tag+'-'+id;
+      const expected=id==='first'?astra:whale;
+      assert.equal(readFileSync(join(root,id+'.asks'),'utf8').includes(text),!!expected,msgId+' model request');
+      if(!expected){
+        assert.equal(existsSync(join(root,msgId+'.group')),false,msgId+' unexpected reply');
+        continue;
+      }
+      const {target,content,groupInput}=JSON.parse(readFileSync(join(root,msgId+'.group'),'utf8'));
+      assert.deepEqual(target,{scope:'group',targetId:'room-'+id,msgId});
+      assert.equal(content,expected);
+      assert.doesNotMatch(JSON.stringify(groupInput),/小满|岛上下雪了|你好呀|回信|同聊|guest-|room-/);
+      assert.match(groupInput[0].content,id==='first'?/繁體/:/简体/);
+      assert.deepEqual(JSON.parse(groupInput[1].content),id==='first'||!astra?[human]:[human,{speaker:'astra',text:astra}]);
+    }
     const sealed=readFileSync(join(root,'AstraQQ','companions.dpapi'));
     assert.doesNotMatch(sealed.toString(),/primary|alternate|fixture:latest|小满/);
 });

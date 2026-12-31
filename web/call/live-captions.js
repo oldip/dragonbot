@@ -9,6 +9,10 @@ window.AstraCaptions=function(){
   const latest=el('captionLatest'),expand=el('captionExpand');
   const seen=new Set(),segments=new Map();
   let following=true,tail=null,previous=null,reading=null,local=null;
+  let convert;
+  function setChinese(options){
+    if(window.OpenCC)convert=window.OpenCC.Converter(options);
+  }
   const bottom=()=>scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<=3;
   function follow(on){
     following=on;
@@ -79,7 +83,8 @@ window.AstraCaptions=function(){
     // A wheel/touch update may be visible before the scroll event fires.
     if(following&&scroll.clientHeight&&!bottom())follow(false);
     row.text=text.trimStart();
-    row.words.textContent=row.text;
+    // Keep the original row for matching overlapping transcript fragments.
+    row.words.textContent=convert&&!/[ぁ-んァ-ヿ]/u.test(row.text)?convert(row.text):row.text;
     if(!row.p.parentNode){
       list.append(row.p);
       // More than one row per second for a maximum-duration call.
@@ -170,7 +175,7 @@ window.AstraCaptions=function(){
   }
   function liveText(){
     if(shell.hidden||!tail)return '';
-    const line=row=>row.who+'　'+row.text.trim().slice(-140);
+    const line=row=>row.who+'　'+row.words.textContent.trim().slice(-140);
     if(previous&&tail.who!==previous.who&&tail.at-previous.at<4800)
       return line(previous)+'\n'+line(tail);
     return line(tail);
@@ -188,5 +193,5 @@ window.AstraCaptions=function(){
     visible(false);resetStream();list.replaceChildren();
     follow(true);
   }
-  return {fragment,confirm,phrase,liveText,resetStream,visible,clear};
+  return {setChinese,fragment,confirm,phrase,liveText,resetStream,visible,clear};
 };

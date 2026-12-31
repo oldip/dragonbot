@@ -237,6 +237,524 @@ function Get-CompanionPublicSettings($entry){
 function ConvertTo-BridgeLine($record){
     return [regex]::Replace(($record|ConvertTo-Json -Depth 8 -Compress),'[^\x00-\x7F]',{param($m) '\u{0:x4}' -f [int][char]$m.Value})
 }
+# Save only completed pairs. Each QQ target belongs to the worker that heard the code.
+$script:groupFile=Join-Path $dir 'group-pairs.dpapi'
+$script:groupSaved=@{}
+$script:groupFault=''
+$script:groupPeers=@{}
+$script:groupRooms=@{}
+$script:groupPending=''
+$script:groupCode=''
+$script:groupState=@{}
+function Read-GroupPairs {
+    if(![IO.File]::Exists($script:groupFile)){return}
+    try{
+        $pairs=Read-Login $script:groupFile
+        if($pairs.version -ne 1 -or $pairs.rooms -isnot [array]){throw 'invalid group file'}
+        foreach($pair in $pairs.rooms){
+            if($null -eq $pair.mode){$pair|Add-Member NoteProperty mode 'both'}
+            if($pair.room -cnotmatch '^[a-f0-9]{32}$' -or $pair.peers.Count -notin 1,2 -or
+                $pair.mode -cnotin 'both','astra','whale' -or
+                ($pair.mode -ne 'whale' -and 'astra' -cnotin $pair.peers.id) -or
+                ($pair.mode -ne 'astra' -and !@($pair.peers | Where-Object {$_.id -cne 'astra'}).Count) -or
+                $pair.proactive -isnot [bool] -or $pair.waiting -isnot [bool]){throw 'invalid room'}
+            if($null -eq $pair.quietMinutes){$pair|Add-Member NoteProperty quietMinutes 45}
+            if($null -eq $pair.dailyLimit){$pair|Add-Member NoteProperty dailyLimit 1}
+            if($null -eq $pair.attempts){$pair|Add-Member NoteProperty attempts ([int][bool]$pair.day)}
+            if($null -eq $pair.repeat){$pair|Add-Member NoteProperty repeat $false}
+            if($null -eq $pair.whaleNext){$pair|Add-Member NoteProperty whaleNext ([bool]$pair.day)}
+            if($null -eq $pair.groupName){$pair|Add-Member NoteProperty groupName ''}
+            if($null -eq $pair.remark){$pair|Add-Member NoteProperty remark ''}
+            if($pair.quietMinutes -notin 1..1440 -or $pair.dailyLimit -notin 1..660 -or $pair.attempts -notin 0..660 -or
+                $pair.repeat -isnot [bool] -or $pair.whaleNext -isnot [bool]){throw 'invalid schedule'}
+            foreach($who in $pair.peers){
+                if(!$who.id -or !$who.appId -or !$who.owner -or !$who.target){throw 'incomplete group'}
+            }
+            $script:groupSaved.Add($pair.room,$pair)
+        }
+    }catch{
+        $script:groupSaved.Clear()
+        $script:groupFault='无法读取群配对，已暂停群聊。请检查 Windows 账户和文件权限。'
+    }
+}
+function Save-GroupPairs {
+    try{
+        if($script:groupSaved.Count){
+            Save-Login @{version=1;rooms=@($script:groupSaved.Values)} $script:groupFile
+        }else{[IO.File]::Delete($script:groupFile)}
+        $script:groupFault=''
+    }catch{
+        $script:groupFault='无法保存群配对，已暂停群聊。重启可能恢复旧记录，请检查文件权限后重试。'
+        Suspend-GroupPairs
+    }
+}
+function Get-GroupPeers($mode='both',$pair=$null){
+    $peers=@()
+    if($mode -cnotin 'both','astra','whale'){return}
+    if($mode -ne 'whale'){
+        if(!(Get-Companion 'astra').enabled){return}
+        $peers+=$script:slots.astra
+    }
+    if($mode -ne 'astra'){
+        $fish=@($script:book|Where-Object {$_.enabled -and $_.id -cne 'astra' -and $_.preset -ceq 'whale'})
+        if($fish.Count -ne 1){return}
+        $peers+=$script:slots[$fish[0].id]
+    }
+    foreach($peer in $peers){
+        if(!$peer.worker -or $peer.worker.HasExited -or !$peer.appId -or !$peer.owner -or
+            $peer.groupOffline -or $peer.report.qqState -ne 'online'){return}
+        if($pair){
+            $who=$pair.peers|Where-Object {$_.id -ceq $peer.id}
+            if(!$who -or $who.appId -cne $peer.appId -or $who.owner -cne $peer.owner){return}
+        }
+    }
+    return $peers
+}
+function Disconnect-GroupRoom($room){
+    foreach($peer in $script:groupPeers[$room]){
+        try{
+            $peer.worker.StandardInput.WriteLine((ConvertTo-BridgeLine @{type='groupStop';room=$room}))
+            $peer.worker.StandardInput.Flush()
+        }catch{$peer.groupOffline=$true}
+    }
+    $script:groupPeers.Remove($room)
+    $script:groupRooms.Remove($room)
+    if($room -ceq $script:groupPending){
+        $script:groupPending=''
+        $script:groupCode=''
+    }
+}
+function Restore-GroupPairs {
+    foreach($room in @($script:groupRooms.Keys)){
+        $pair=$script:groupRooms[$room]
+        $peers=@(Get-GroupPeers $pair.mode $pair)
+        $prior=$script:groupPeers[$room]
+        if(!$peers.Count -or $peers.Count -ne $prior.Count -or $peers[0] -ne $prior[0] -or $peers[1] -ne $prior[1]){
+            Disconnect-GroupRoom $room
+            foreach($worker in $prior){$script:groupState.Remove($worker.id)}
+        }
+    }
+    foreach($pair in $script:groupSaved.Values){
+        if($script:groupRooms.ContainsKey($pair.room)){continue}
+        $peers=@(Get-GroupPeers $pair.mode $pair)
+        if(!$peers.Count){continue}
+        $script:groupPeers[$pair.room]=$peers
+        $script:groupRooms[$pair.room]=$pair
+        foreach($peer in $peers){
+            $who=$pair.peers|Where-Object {$_.id -ceq $peer.id}
+            $script:groupState[$peer.id]='正在恢复'
+            $line=ConvertTo-BridgeLine @{type='groupRestore';room=$pair.room;target=$who.target;mode=$pair.mode
+                quietMinutes=$pair.quietMinutes;dailyLimit=$pair.dailyLimit;attempts=$pair.attempts
+                proactive=$pair.proactive;day=$pair.day;waiting=$pair.waiting;repeat=$pair.repeat;whaleNext=$pair.whaleNext}
+            try{
+                $peer.worker.StandardInput.WriteLine($line)
+                $peer.worker.StandardInput.Flush()
+            }catch{
+                $peer.groupOffline=$true
+                Disconnect-GroupRoom $pair.room
+                break
+            }
+        }
+    }
+}
+function Set-GroupOpening($row,[switch]$schedule){
+    $room=$row.Children[0].Tag
+    $pair=$script:groupRooms[$room]
+    if(!$pair -or !$script:groupSaved.ContainsKey($room)){return}
+    if($schedule){
+        $minutes=$row.FindName('QuietMinutes').Text.Trim()
+        $limit=$row.FindName('DailyLimit').Text.Trim()
+        $feedback=$row.FindName('OpeningFeedback')
+        if($minutes -notmatch '^[0-9]{1,4}$' -or [int]$minutes -notin 1..1440 -or
+           $limit -notmatch '^[0-9]{1,3}$' -or [int]$limit -notin 1..660){
+            $feedback.Text='未保存。请输入整数，间隔 1–1440 分钟，每天 1–660 次。'
+            return
+        }
+        $pair.quietMinutes=[int]$minutes
+        $pair.dailyLimit=[int]$limit
+        $pair.repeat=[bool]$row.FindName('RepeatOpening').IsChecked
+    }else{
+        $pair.proactive=[bool]$row.Children[0].IsChecked
+    }
+    Save-GroupPairs
+    if(!$script:groupFault){
+        if($schedule){$feedback.Text="已保存。安静 $($pair.quietMinutes) 分钟后可开场，每天最多 $($pair.dailyLimit) 次。"}
+        $line=ConvertTo-BridgeLine @{type='groupProactive';room=$room;proactive=$pair.proactive
+            quietMinutes=$pair.quietMinutes;dailyLimit=$pair.dailyLimit;repeat=$pair.repeat}
+        foreach($peer in $script:groupPeers[$room]){
+            try{
+                $peer.worker.StandardInput.WriteLine($line)
+                $peer.worker.StandardInput.Flush()
+            }catch{$peer.groupOffline=$true;break}
+        }
+    }
+    Update-GroupControls
+}
+function Get-GroupTitle($room){
+    $pair=$script:groupSaved[$room]
+    if($pair.remark){return $pair.remark}
+    if($pair.groupName){return $pair.groupName}
+    if($script:groupRooms.ContainsKey($room)){return '已配对群'}
+    return '已保存群'
+}
+function Edit-GroupRemark($row,$action){
+    $pair=$script:groupSaved[$row.Children[0].Tag]
+    if(!$pair){return}
+    $field=$row.FindName('GroupRemark')
+    if($action -eq 'EditRemark'){
+        $field.Text=$pair.remark
+        $row.FindName('GroupHeading').Visibility='Collapsed'
+        $row.FindName('RemarkEditor').Visibility='Visible'
+        [void]$field.Focus()
+        $field.SelectAll()
+        return
+    }
+    $row.FindName('GroupHeading').Visibility='Visible'
+    $row.FindName('RemarkEditor').Visibility='Collapsed'
+    if($action -eq 'SaveRemark'){
+        $pair.remark=($field.Text -replace '[\p{Cc}\p{Zl}\p{Zp}]+',' ').Trim()
+        Save-GroupPairs
+        Update-GroupControls
+    }
+}
+function Confirm-GroupRemoval($room){
+    $message=if($room){"解除「$(Get-GroupTitle $room) · $($room.Substring(0,6))」的配对？伙伴将停止在这个群回复和主动开场。其他群不受影响。"}
+        else{'停止所有群聊，清除本机所有群配对和待配对口令？'}
+    return [Windows.MessageBox]::Show($window,"$message 恢复聊天需重新配对。",'DragonBot','YesNo','Question','No') -eq 'Yes'
+}
+function Remove-GroupPair($room){
+    if(!$script:groupSaved.ContainsKey($room)){return}
+    if($script:groupPending -and $script:groupRooms[$script:groupPending].extend -ceq $room){
+        Disconnect-GroupRoom $script:groupPending
+    }
+    $script:groupSaved.Remove($room)
+    if($script:groupRooms.ContainsKey($room)){
+        $script:groupRooms.Remove($room)
+        $line=ConvertTo-BridgeLine @{type='groupRelay';room=$room;action='leave'}
+        foreach($peer in $script:groupPeers[$room]){
+            try{
+                $peer.worker.StandardInput.WriteLine($line)
+                $peer.worker.StandardInput.Flush()
+            }catch{$peer.groupOffline=$true}
+        }
+        $script:groupPeers.Remove($room)
+        if(!$script:groupPending){$script:groupState.Clear()}
+    }
+    Save-GroupPairs
+    Update-GroupControls
+}
+function Set-GroupMode($room,$mode){
+    $pair=$script:groupSaved[$room]
+    if(!$pair -or $mode -cnotin 'both','astra','whale' -or $pair.mode -ceq $mode){return}
+    if($pair.peers.Count -eq 1){
+        # QQ assigns different group IDs to each bot. Recheck the same group before adding a new participant.
+        if(!$script:groupPending -and $script:groupRooms.ContainsKey($room) -and @(Get-GroupPeers 'both').Count -eq 2){
+            Start-GroupPair $false 'both' $room $mode
+        }elseif($uiGroupHint){
+            $uiGroupHint.Text='首次加入另一位伙伴时，请让原伙伴和新伙伴都连接 QQ 并加入这个群，再切换。'
+        }
+        return
+    }
+    if($script:groupRooms.ContainsKey($room)){Disconnect-GroupRoom $room}
+    $pair.mode=$mode
+    Save-GroupPairs
+    Update-GroupControls
+}
+function Update-GroupControls {
+    if(!$script:groupFault){Restore-GroupPairs}
+    if(!$uiGroupPair){return}
+    $mode=$uiGroupNewMode.SelectedItem.Tag
+    $peers=@(Get-GroupPeers $mode)
+    $uiGroupNewMode.IsEnabled=!$script:groupPending -and !$script:groupFault
+    $uiGroupPair.IsEnabled=$peers.Count -gt 0 -and $uiGroupNewMode.IsEnabled
+    $uiGroupProactive.IsEnabled=$uiGroupPair.IsEnabled
+    $rooms=@($script:groupRooms.Keys | Where-Object {$_ -cne $script:groupPending} | Sort-Object)
+    $offline=@($script:groupSaved.Keys | Where-Object {!$script:groupRooms.ContainsKey($_)} | Sort-Object)
+    $layout=($rooms -join ',')+'|'+($offline -join ',')
+    if($uiGroupOpenings.Tag -cne $layout){
+        $uiGroupOpenings.Tag=$layout
+        # Keep unsaved frequency edits in other connected groups.
+        $existing=@{}
+        foreach($row in $uiGroupOpenings.Children){
+            $toggle=$row.Children[0]
+            if($toggle.Visibility -eq 'Visible'){$existing[$toggle.Tag]=$row}
+        }
+        $uiGroupOpenings.Children.Clear()
+        foreach($room in ($rooms+$offline)){
+            $active=$script:groupRooms.ContainsKey($room)
+            if($active -and $existing.ContainsKey($room)){
+                [void]$uiGroupOpenings.Children.Add($existing[$room])
+                continue
+            }
+            $row=$window.FindResource('GroupOpeningRow').LoadContent()
+            foreach($button in 'EditRemark','SaveRemark','CancelRemark'){
+                $row.FindName($button).Add_Click({Edit-GroupRemark $this.Parent.Parent.Parent $this.Name})
+            }
+            $toggle=$row.Children[0]
+            $toggle.Tag=$room
+            $picker=$row.FindName('RoomMode')
+            $picker.Tag=$room
+            $picker.SelectedValue=$script:groupSaved[$room].mode
+            $picker.Add_SelectionChanged({
+                $pair=$script:groupSaved[$this.Tag]
+                $choice=$this.SelectedItem.Tag
+                if($pair -and $choice -and $choice -cne $pair.mode){
+                    Set-GroupMode $this.Tag $choice
+                    if($choice -cne $pair.mode){$this.SelectedValue=$pair.mode}
+                }
+            })
+            $remove=$row.FindName('RemovePair')
+            $remove.Tag=$room
+            $remove.Add_Click({
+                $target=$this.Tag
+                if(Confirm-GroupRemoval $target){Remove-GroupPair $target}
+            })
+            [void]$uiGroupOpenings.Children.Add($row)
+            if(!$active){
+                foreach($child in $row.Children){
+                    if($child -ne $remove -and $child -ne $row.Children[1] -and $child -ne $picker){$child.Visibility='Collapsed'}
+                }
+                [Windows.Controls.Grid]::SetRow($remove,0)
+                continue
+            }
+            $toggle.Add_Click({Set-GroupOpening $this.Parent})
+            $row.FindName('QuietMinutes').Text=$script:groupRooms[$room].quietMinutes
+            $row.FindName('DailyLimit').Text=$script:groupRooms[$room].dailyLimit
+            $row.FindName('RepeatOpening').IsChecked=$script:groupRooms[$room].repeat
+            $edited={$this.FindName('OpeningFeedback').Text='尚未保存，请点「保存」应用到这个群。'}
+            $row.FindName('QuietMinutes').Add_TextChanged($edited)
+            $row.FindName('DailyLimit').Add_TextChanged($edited)
+            $row.FindName('RepeatOpening').Add_Click($edited)
+            $row.FindName('ApplyOpening').Add_Click({Set-GroupOpening $this.Parent.Parent -schedule})
+        }
+    }
+    foreach($row in $uiGroupOpenings.Children){
+        $toggle=$row.Children[0]
+        $room=$toggle.Tag
+        $active=$script:groupRooms.ContainsKey($room)
+        if($active){$toggle.IsChecked=$script:groupRooms[$room].proactive}
+        $title=$row.FindName('GroupTitle')
+        $title.Text=Get-GroupTitle $room
+        $title.ToolTip=if($script:groupSaved[$room].groupName){$script:groupSaved[$room].groupName}else{$title.Text}
+        $code=$room.Substring(0,6)
+        $row.FindName('GroupCode').Text=if($active){$code}else{"$code · 离线"}
+        $picker=$row.FindName('RoomMode')
+        $picker.IsEnabled=!$script:groupPending -and !$script:groupFault
+        if($picker.SelectedItem.Tag -cne $script:groupSaved[$room].mode){$picker.SelectedValue=$script:groupSaved[$room].mode}
+        [Windows.Automation.AutomationProperties]::SetName($picker,"$($title.Text) $code 参与伙伴")
+        [Windows.Automation.AutomationProperties]::SetName($toggle,"$($title.Text) $code 允许主动开场")
+        [Windows.Automation.AutomationProperties]::SetName($row.FindName('RemovePair'),"$($title.Text) $code 解除配对")
+    }
+    $uiGroupStop.IsEnabled=[bool]($script:groupPending -or $script:groupSaved.Count -or $script:groupFault)
+    $count=$rooms.Count
+    $uiGroupCount.Text=if($script:groupFault){'已暂停'}
+        elseif(!$count -and $script:groupSaved.Count){"已保存 $($script:groupSaved.Count) 个群"}
+        else{"已启用 $count 个群"}
+    $pending=$script:groupRooms[$script:groupPending]
+    if($pending){$peers=$script:groupPeers[$script:groupPending]}
+    $uiGroupHint.Text=if($script:groupFault){$script:groupFault}
+        elseif($pending.extend){"让两位都加入「$(Get-GroupTitle $pending.extend)」，5 分钟内在原群发「$script:groupCode」，不用 @。两位都收到后切换。"}
+        elseif($pending.mode -eq 'both'){"5 分钟内在目标群发「$script:groupCode」，不用 @。没反应时分别 @ 两位加口令查权限，@ 不会配对。"}
+        elseif($pending){"5 分钟内在目标群发「$script:groupCode」，不用 @。只有所选伙伴需要收到口令。"}
+        elseif(!$peers.Count){'配对新群前，请先让下方所选的伙伴连接 QQ。单人模式只需一位在线。'}
+        elseif($count){'10:00–21:00 可主动开场。单人每次发一条，双人每轮各最多 5 条。切换伙伴即时生效，频率设置需保存。'}
+        else{'先把想邀请的伙伴加入 QQ 群，再在下方选择伙伴，点「配对新群」。'}
+    $uiGroupState.Text=@(foreach($peer in $peers){
+        $name=if($peer.id -ceq 'astra'){'银龙'}else{'大肥鱼'}
+        $state=if($script:groupState[$peer.id]){$script:groupState[$peer.id]}else{'在线'}
+        "$name · $state"
+    }) -join '　'
+}
+function Suspend-GroupPairs {
+    foreach($room in @($script:groupRooms.Keys)){Disconnect-GroupRoom $room}
+    $script:groupPending=''
+    $script:groupCode=''
+    $script:groupState.Clear()
+    if($uiGroupProactive){$uiGroupProactive.IsChecked=$false}
+}
+function Stop-GroupPairs {
+    Suspend-GroupPairs
+    $script:groupSaved.Clear()
+    Save-GroupPairs
+    Update-GroupControls
+}
+function Start-GroupPair([bool]$proactive,$mode='both',$extend='',$nextMode=''){
+    Update-GroupControls
+    $peers=@(Get-GroupPeers $mode)
+    if(!$peers.Count -or $script:groupPending -or $script:groupFault){return}
+    $script:groupPending=[guid]::NewGuid().ToString('N')
+    $script:groupCode=[guid]::NewGuid().ToString('N').Substring(0,8)
+    $script:groupPeers[$script:groupPending]=$peers
+    $script:groupRooms[$script:groupPending]=@{room=$script:groupPending;groupName='';remark='';proactive=$proactive;day='';waiting=$false
+        mode=$mode;quietMinutes=45;dailyLimit=1;attempts=0;repeat=$false;whaleNext=$false
+        peers=@(foreach($peer in $peers){@{id=$peer.id;appId=$peer.appId;owner=$peer.owner;target=''}})}
+    $pending=$script:groupRooms[$script:groupPending]
+    if($extend){$pending.extend=$extend;$pending.nextMode=$nextMode}
+    try{
+        foreach($peer in $peers){
+            $setup=@{type='groupSetup';room=$script:groupPending;code=$script:groupCode;proactive=$proactive;mode=$mode}
+            if($extend){
+                $setup.verifyOnly=$true
+                $anchor=$script:groupSaved[$extend].peers[0]
+                if($peer.id -ceq $anchor.id){$setup.expectedTarget=$anchor.target}
+            }
+            $script:groupState[$peer.id]='等待口令'
+            $peer.worker.StandardInput.WriteLine((ConvertTo-BridgeLine $setup))
+            $peer.worker.StandardInput.Flush()
+        }
+    }catch{$peer.groupOffline=$true;Disconnect-GroupRoom $script:groupPending}
+    Update-GroupControls
+}
+function Receive-GroupEvent($slot,$item){
+    if($script:slots[$slot.id] -ne $slot){return}
+    if($item.type -eq 'groupStatus' -and $item.state -eq 'reset'){
+        $slot.groupOffline=$true
+        Update-GroupControls
+        return
+    }
+    $room=$item.room
+    if($room -isnot [string] -or $room -cnotmatch '^[a-f0-9]{32}$' -or !$script:groupRooms.ContainsKey($room)){return}
+    $peers=$script:groupPeers[$room]
+    if($peers -notcontains $slot){return}
+    $pair=$script:groupRooms[$room]
+    if($item.type -eq 'groupRelay'){
+        if($peers.Count -ne 2 -or $pair.extend){return}
+        $peer=if($slot.id -ceq 'astra'){$peers[1]}else{$peers[0]}
+        if($peer -ne $script:slots[$peer.id]){Update-GroupControls;return}
+        try{
+            $peer.worker.StandardInput.WriteLine((ConvertTo-BridgeLine $item))
+            $peer.worker.StandardInput.Flush()
+        }catch{$peer.groupOffline=$true;Update-GroupControls}
+        return
+    }
+    if($item.state -in 'ready','verified'){
+        if($room -cne $script:groupPending -or $item.target -isnot [string] -or !$item.target -or
+           $item.target.Length -gt 256 -or [bool]$pair.extend -ne ($item.state -eq 'verified')){return}
+        $who=$pair.peers|Where-Object {$_.id -ceq $slot.id}
+        # A disabled participant still belongs to the saved pair.
+        foreach($saved in $script:groupSaved.Values){
+            if($saved.room -ceq $pair.extend){continue}
+            $match=$saved.peers|Where-Object {$_.appId -ceq $who.appId -and $_.owner -ceq $who.owner -and $_.target -ceq $item.target}
+            if($match){
+                Disconnect-GroupRoom $room
+                $script:groupState[$slot.id]='已配对'
+                Update-GroupControls
+                if($uiGroupHint){$uiGroupHint.Text="这个群已配对，请在「$(Get-GroupTitle $saved.room) · $($saved.room.Substring(0,6))」切换伙伴。"}
+                return
+            }
+        }
+        if($pair.extend){
+            $original=$script:groupSaved[$pair.extend]
+            if(!$original -or $item.at -isnot [long] -and $item.at -isnot [int]){return}
+            $anchor=$original.peers[0]
+            if($who.id -ceq $anchor.id -and $item.target -cne $anchor.target){return}
+            $who.target=$item.target
+            $who.at=$item.at
+            $script:groupState[$slot.id]='收到口令'
+            if($pair.peers[0].target -and $pair.peers[1].target){
+                if($pair.peers[0].at -eq $pair.peers[1].at){
+                    foreach($person in $pair.peers){$person.Remove('at')}
+                    $original.peers=$pair.peers
+                    Disconnect-GroupRoom $room
+                    Set-GroupMode $pair.extend $pair.nextMode
+                    return
+                }
+                $script:groupState[$slot.id]='两边口令时间不符'
+            }
+            Update-GroupControls
+            return
+        }
+    }
+    if($item.state -eq 'name'){
+        $name=$item.groupName
+        if($name -isnot [string] -or !$name.Trim() -or $name.Length -gt 256 -or $pair.groupName -ceq $name){return}
+        $pair.groupName=$name
+        # The other worker may still be confirming a new pair.
+        if($script:groupSaved.ContainsKey($room)){
+            Save-GroupPairs
+            Update-GroupControls
+        }
+        return
+    }
+    if($item.state -eq 'schedule'){
+        if($slot -eq $peers[0] -and $script:groupSaved.ContainsKey($room) -and
+            $item.day -is [string] -and $item.day -cmatch '^([A-Za-z]{3} [A-Za-z]{3} \d{2} \d{4})?$' -and
+            $item.waiting -is [bool] -and $item.attempts -in 0..660 -and $item.whaleNext -is [bool]){
+            $pair.day=$item.day
+            $pair.waiting=$item.waiting
+            $pair.attempts=[int]$item.attempts
+            $pair.whaleNext=$item.whaleNext
+            Save-GroupPairs
+            if($script:groupFault){Update-GroupControls}
+        }
+        return
+    }
+    $label=switch($item.state){
+        'heard' {'收到口令'}
+        'mention' {'只收到 @'}
+        'scopeAll' {'允许接收全部消息'}
+        'scopeMention' {'只收 @，请改为全部'}
+        'scopeContext' {'接收 @ 和上下文，请改为全部'}
+        'scopeUnknown' {'收到 @，无法查询权限'}
+        'mismatch' {'口令不符'}
+        'invalid' {'消息异常或延迟'}
+        'different' {'两边口令时间不符'}
+        'ready' {'已配对'}
+        'restored' {'已恢复'}
+        'reply' {'已回复'}
+        'push' {'已主动发言'}
+        'failed' {'生成或回复失败'}
+        'blocked' {'主动发言未确认或受限'}
+        'left' {'已停止此群'}
+        'expired' {'口令已过期'}
+        default {return}
+    }
+    $ended=$item.state -in 'expired','left'
+    if($item.state -eq 'ready'){
+        if($item.proactive -isnot [bool]){return}
+        $who.target=$item.target
+        $pair.proactive=$pair.proactive -and $item.proactive
+        if(!@($pair.peers|Where-Object {!$_.target}).Count){
+            $script:groupSaved[$room]=$pair
+            Save-GroupPairs
+        }
+    }elseif($item.state -eq 'blocked' -and $pair.proactive){
+        $pair.proactive=$false
+        if($script:groupSaved.ContainsKey($room)){Save-GroupPairs}
+    }elseif($ended){
+        if($item.state -eq 'expired' -and $room -cne $script:groupPending){return}
+        $script:groupRooms.Remove($room)
+        $script:groupPeers.Remove($room)
+        if($script:groupPending -and $script:groupRooms[$script:groupPending].extend -ceq $room){
+            Disconnect-GroupRoom $script:groupPending
+        }
+        if($script:groupSaved.ContainsKey($room)){
+            $script:groupSaved.Remove($room)
+            Save-GroupPairs
+        }
+    }
+    if($script:groupFault){Update-GroupControls;return}
+    if(!$script:groupPending -or $room -ceq $script:groupPending){
+        if($script:groupRooms.Count -gt 1 -and $item.state -in 'ready','reply','push','failed','blocked'){
+            $label=$room.Substring(0,6)+' · '+$label
+        }
+        $script:groupState[$slot.id]=$label
+        if($ended){foreach($peer in $peers){$script:groupState[$peer.id]=$label}}
+    }
+    if($room -ceq $script:groupPending -and ($ended -or $script:groupSaved.ContainsKey($room))){
+        $script:groupCode=''
+        $script:groupPending=''
+        if($uiGroupProactive){$uiGroupProactive.IsChecked=$false}
+    }
+    Update-GroupControls
+}
+Read-GroupPairs
+if($uiGroupPair){
+    $uiGroupNewMode.Add_SelectionChanged({Update-GroupControls})
+    $uiGroupPair.Add_Click({Start-GroupPair ([bool]$uiGroupProactive.IsChecked) $uiGroupNewMode.SelectedValue})
+    $uiGroupStop.Add_Click({if(Confirm-GroupRemoval){Stop-GroupPairs}})
+    Update-GroupControls
+}
 function Test-ReservedBinding([string]$id,[string]$appId){
     if(!$appId){return $true}
     foreach($other in $script:book){
@@ -264,6 +782,7 @@ function Stop-CompanionWorker([string]$id){
     $slot=$script:slots[$id]
     if(!$slot){return}
     $script:slots.Remove($id)
+    Update-GroupControls
     $proc=$slot.worker
     if($proc){
         try{$proc.StandardInput.Close();if(!$proc.WaitForExit(1600)){$proc.Kill()}}catch{}
@@ -325,6 +844,7 @@ function Start-CompanionWorker($entry,[bool]$fresh=$false,[bool]$allowScan=$fals
         }catch{}
         $slot.worker=New-BridgeProcess $exe
         $slot.appId=$account.appId
+        $slot.owner=$account.userOpenid
         if($id -ceq $script:activeId){$script:worker=$slot.worker}
         if($legacy){$script:testOnce=$false;$script:liveOnce=$false}
         $slot.worker.StandardInput.WriteLine((ConvertTo-BridgeLine $config))
@@ -380,6 +900,7 @@ function Accept-CompanionBinding($slot,$login){
                 $slot.scanning=$false
             }
             $slot.appId=$login.appId
+            $slot.owner=$login.userOpenid
             $slot.phase='binding'
             $accepted=$true
         }
@@ -483,11 +1004,14 @@ function Receive-CompanionEvent($slot,$item){
     # Cache only the display state necessary to reattach the panel. A memory
     # result, a credential or a one-time studio URL is never replayed.
     switch($type){
+        'groupRelay' {Receive-GroupEvent $slot $item;return}
+        'groupStatus' {Receive-GroupEvent $slot $item;return}
         'binding' {Accept-CompanionBinding $slot $item.login;return}
         'vault' {
             try{
                 if(!$slot.appId -or $slot.appId -cne $item.login.appId -or !$item.login.userOpenid){throw 'identity'}
                 Save-Login $item.login (Get-CompanionLoginPath $slot.id)
+                $slot.owner=$item.login.userOpenid
                 $slot.scanning=$false
             }catch{if($selected){Show-Feedback '无法保存当前伙伴的 QQ 绑定。' $true}}
             return
@@ -562,6 +1086,8 @@ function Receive-CompanionEvent($slot,$item){
             if($type -in $script:needsConnection){$slot.sources=$null;$slot.report=$null}
         }
     }
+    if($item.qqState -eq 'online'){$slot.groupOffline=$false}
+    if($item.qqState -or $type -in $script:needsConnection){Update-GroupControls}
     if($null -ne $item.ttsJa -and $null -ne $item.ttsZh){Save-VoiceUsage $slot $item}
     if($selected){Receive-State $item}
     else{Write-State $script:state}

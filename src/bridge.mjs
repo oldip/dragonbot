@@ -1,4 +1,5 @@
 import {installCompanion,companion,contextPolicy,profileDir} from './companion.mjs';
+import {chineseFor} from './chinese.mjs';
 import {configureProvider,forCall,request} from './chat/provider.mjs';
 import {describeFrame} from './subscription/text.mjs';
 import {checkSubscription,closeSubscriptions} from './subscription/codex.mjs';
@@ -23,6 +24,8 @@ import {hasModel,modelAvailability,breezeHome} from './calls/live-speech.mjs';
 import {changedRoutes} from './calls/tts-models.mjs';
 import {callRanges,captionMenu} from './calls/call-options.mjs';
 import { createDialogue } from './chat/dialogue.mjs';
+import {createGroups} from './chat/groups.mjs';
+import {groupReply} from './chat/group-model.mjs';
 import { createExa } from './search/exa.mjs';
 import { answer,searchWeb,readExa,composeSearch,composeInvite,countInput,summarize,reviewCall,biliModel } from './chat/model.mjs';
 import { sendQQ } from './chat/replies.mjs';
@@ -39,7 +42,7 @@ const emit=(type,extra={})=>process.stdout.write(JSON.stringify({type,...extra})
 let key=process.env.OPENAI_API_KEY;
 delete process.env.OPENAI_API_KEY;
 const recall=createRecall();
-let bot, endScan, configure, editMemory, localCall, localBili, disconnect, refreshRvc, active=false, memoryKey, testOnce=false, liveOnce=false;
+let bot, groups, endScan, configure, editMemory, localCall, localBili, disconnect, refreshRvc, active=false, memoryKey, testOnce=false, liveOnce=false;
 const sharedRoot=dataRoot();
 let folder=sharedRoot,pendingLogin,pendingChoices,confirmBinding=false,subscriptionCatalog;
 let studio,native,phone,voiceLibrary,importVoice,reloadVoices,voiceChanges,voiceReplies,changeQQ,closing=false;
@@ -90,7 +93,7 @@ async function bind(){
   },{displayQrCodeToConsole:false});
 }
 function startProfile(login){
-  let scope,calls,uploadQQVoice;
+  let scope,calls,qqVoice;
   const exa=createExa();
   const bili=createBili({
     exa,model:job=>biliModel(key,job),
@@ -132,9 +135,10 @@ function startProfile(login){
   emit('callMenu',{ranges:callRanges,...menu,captionModels:captionModels.map(({id,name,hint})=>({id,name,hint})),rvc:rvcMenu(rvc),
     engines:{models:modelAvailability(),ja:hasModel('ja'),zh:hasModel('zh'),
       asr:asrAvailable(),qwenAsr:asrAvailable(undefined,qwenAsr)}});
-  voiceReplies=createVoiceReplies({upload:(target,clip)=>uploadQQVoice(bot,target,clip),
+  voiceReplies=createVoiceReplies({upload:(target,clip)=>qqVoice.uploadQQVoice(bot,target,clip),
     onPhase:phase=>emit('qqSpeech',{phase})});
-  const dialogue=createDialogue({bili,voiceReplies,rvc,canConvert,captionModels,contextPolicy:contextPolicy(companion,subscriptionCatalog),ttsVoices:ttsOptions,voiceChanges,
+  const chinese=chineseFor(companion);
+  const dialogue=createDialogue({bili,chinese,voiceReplies,rvc,canConvert,captionModels,contextPolicy:contextPolicy(companion,subscriptionCatalog),ttsVoices:ttsOptions,voiceChanges,
     onNativeMenu:menu=>emit('nativeMenu',menu),
     owner:login?.userOpenid,recall,silverVoice:readSilver(folder),frostVoice:readFrost(folder),sugarVoice:readSugar(folder),
     voiceFactory:!key&&companion.callSource==='api'?undefined:hooks=>calls=createCalls({
@@ -165,6 +169,7 @@ function startProfile(login){
       return openVault(folder,memoryKey,scope.app,scope.owner);
     },
     readImages:items=>readPictures(items,{token:()=>bot.api.getToken()}),
+    readVoice:(item,options)=>qqVoice.readVoiceAudio(item,{...options,token:()=>bot.api.getToken()}),
     ask:(hist,txt,context)=>answer(key,hist,txt,context),
     count:(hist,txt,context)=>countInput(key,hist,txt,context),
     summarize:(prior,turns)=>summarize(key,prior,turns),
@@ -195,7 +200,7 @@ function startProfile(login){
       void dialogue.tick({test:true});
     }
   }
-  setInterval(()=>{void dialogue.tick();void dialogue.publicTick()?.catch(()=>{});},60000).unref();
+  setInterval(()=>{void dialogue.tick();void dialogue.publicTick()?.catch(()=>{});groups?.tick();},60000).unref();
   if(!login)return dialogue.localReady();
 
   // No QQ imports, connection or QR request on the local-only path. Even
@@ -206,6 +211,8 @@ function startProfile(login){
     const epoch=++transport;
     const current=()=>!closing&&epoch===transport;
     const old=bot;
+    groups?.reset();
+    groups=undefined;
     bot=undefined;
     old?.stop();
     if(!enabled)return offline('paused');
@@ -213,19 +220,49 @@ function startProfile(login){
     try{
       const [{QQBot},voice]=await Promise.all([import('@tencent-connect/qqbot-nodejs'),import('./chat/qq-voice.mjs')]);
       if(!current())return;
-      uploadQQVoice=voice.uploadQQVoice;
+      qqVoice=voice;
       bot=new QQBot({appId:String(login.appId),appSecret:login.appSecret,markdownSupport:false});
       let online=false;
-      const ready=()=>{if(current()){online=true;connected();}};
+      const session=bot;
+      const role=companion.id==='astra'?'astra':companion.promptPreset;
+      const ready=()=>{
+        if(!current())return;
+        online=true;
+        if(!groups&&chinese)groups=createGroups({
+          role,relay:item=>emit('groupRelay',item),status:(state,room,extra)=>emit('groupStatus',{state,room,...extra}),
+          scope:async id=>(await session.api.get('/v2/groups/'+encodeURIComponent(id)+'/bot_state'))?.recv_msg_setting,
+          getName:async id=>{
+            const info=await session.api.get('/v2/groups/'+encodeURIComponent(id)+'/info');
+            if(info?.group_openid===id)return info.group_name;
+          },
+          ask:async job=>chinese.text(await groupReply(job,(payload,options)=>request(key,payload,options))),
+          send:(target,text,seq)=>{
+            if(!current()||!online)throw Error('offline');
+            return sendQQ(session,target,text,seq);
+          }
+        });
+        connected();
+      };
       bot.on('ready',ready);
       bot.on('resumed',ready);
       bot.on('disconnected',ev=>{
         if(!current())return;
         online=false;
+        groups?.reset();
+        groups=undefined;
         offline(ev?.willReconnect?'retry':'disconnected');
       });
       bot.on('error',()=>{if(current()&&!online)offline('retry');});
-      bot.on('message',(_ctx,msg)=>{if(current()&&online)return dialogue.handle(msg);});
+      bot.on('rawEvent',event=>{if(current()&&online)groups?.raw(event);});
+      bot.on('message',(_ctx,msg)=>{
+        if(!current()||!online)return;
+        // A fresh login may finish owner pairing after the gateway is ready.
+        if(msg?.kind==='group'){
+          if(login.userOpenid)groups?.message(msg);
+          return;
+        }
+        return dialogue.handle(msg);
+      });
       await bot.start();
     }catch(e){
       if(current()){
@@ -277,6 +314,10 @@ input.on('line',async line=>{
       return;
     }
     if(line.length>8192)return;
+    if(['groupSetup','groupRestore','groupProactive','groupRelay','groupStop'].includes(item?.type)){
+      groups?.control(item);
+      return;
+    }
     if(item?.type==='refreshVoices'){reloadVoices?.(false,item.removed);return;}
     if(item?.type==='import'||item?.type==='export'){
       if(!Number.isSafeInteger(item.request)||item.request<1||!['preview','apply'].includes(item.action))return;
@@ -371,6 +412,7 @@ input.on('line',async line=>{
 });
 input.on('close',()=>{
   closing=true;
+  groups?.reset(false);
   phone?.cancel();
   native?.close();
   studio?.close();

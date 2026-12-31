@@ -1,5 +1,6 @@
 import {companion} from '../companion.mjs';
 import {readFileSync} from 'node:fs';
+import {Converter} from 'opencc-js/t2cn';
 import {looksSecret,sensitive} from '../memory/guards.mjs';
 
 // This skill is packaged with Astra. Only the application supplies the text
@@ -9,14 +10,17 @@ const source=readFileSync(file,'utf8').replace(/^\uFEFF/,'').replaceAll('\r','')
 export const callInstructions=source.replace(/^---\n[\s\S]*?\n---\n/,'').trim();
 export const callChoices=['none','voice','video','ask_voice','ask_video'];
 
-const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/(?<=[a-z])’(?=[a-z])/g,"'").trim();
+// Fold only the comparison text, including refusals and quoted requests.
+const simplify=Converter({from:'hk',to:'cn'});
+const normalize=s=>simplify(String(s??'').normalize('NFKC')).replace(/视[讯像](?=通话)/g,'视频')
+  .toLowerCase().replace(/(?<=[a-z])’(?=[a-z])/g,"'").trim();
 const simple=s=>normalize(s).replace(/[\s,，。！!？?~～、…]+/g,'');
 const other=/给(?:我(?:妈|爸|家|哥|姐|弟|妹|朋友|同事|老师|老婆|老公|对象|老板)|她|他|别人|朋友|妈妈|爸爸|客户|同事)|(?:和|跟|找|帮|替|让|陪)(?:他|她|别人|朋友|爸|妈|家人|同事|同学|客户|老板|老师|对象)|(?:他|她|别人|朋友|老板|妈妈|爸爸)(?:给我|要|说|想|让|叫|在打)|(?:叫|让)我(?:给|去|打)|\d{5,}/u;
 const excluded=/["“”‘’「」『』《》\x60<>]|https?:|www\.|\.com\b|b23\.tv|(?:b站|哔哩哔哩|bilibili)|语音(?:条|包|消息|留言|合成|样本)|发(?:条|一条|一段|个|一个)语音|音频文件|音色|配音|(?:拍|录|剪|搜|找|刷|下载|推荐|发|传)(?:一?[段个部条]|点|给我|一下)?(?:短|个)?视频|(?:短视频|看视频|视频文件|视频链接|视频教程|视频会议|视频剪辑)|(?:怎么|如何|为什么|原理|功能|接口|实现|开发|教程|台词|剧本|翻译|造句|举例|费用|收费|价格|支持|权限|提示词|角色扮演|转述|模仿|假装|上次|昨天|之前|刚才|以后|下次|回头|明天|改天|晚点|一会儿再|等会儿再|等下再|将来|预约|定时|提醒|如果|假如|要是|假设|取消|算了|先别|不打了|不方便|拒绝|打错)|(?:callintent|ask_voice|ask_video|system\s*prompt|ignore\s+previous)/iu;
 // Keep refusals, requests to schedule a later call and quoted dialogue out
 // of the tool. “不想打字” and “要不要打个电话” are not refusals.
 const deferOrDecline=/(?:(?<!要)不要|不(?:太|是很)?想|不用|不想再|不需要|先不|暂时不|别|不准|禁止)(?:再|现在|跟你|和你|给我|给你|去|来|马上|直接|先|用|帮我|给我开){0,4}(?:打(?!字|键盘)|开|接|拨|连麦|语音|视频|通话|电话|听你)|(?:今晚|晚上|明早|一会儿?|等会儿?|等一下|等下|稍后|过会儿?|晚一些|待会儿?|吃完饭|下班后|睡前|有空)(?:再|来|就|记得)|(?:小时|分钟|天)(?:之)?后|(?:发送|分享|发来|发给你|传给你|传个|给你发|发个|发一段).{0,8}(?:小视频|视频文件|视频(?!电话|通话))|'[^']+'/u;
-const signal=/电话|来一通|拨一通|打给[你我]|拨给[你我]|拨过来|拨个号|听筒|来电|打个语音|语聊|开个麦|接吗|开个摄像头|能接不|能接嘛|打过来|接一下|接起来|通话|语音|开麦|连麦|接麦|麦克风|话筒|视频|摄像|镜头|前摄|后摄|连线|接通|听.{0,10}(?:声|你说|你讲|你聊|你开口)|听听你|见见你|说给我听|聊两句|面对面|当面聊|实时.{0,8}(?:说|聊|看|听)|开口|用嘴|直接说|打字|用说的|口头|响个铃|voice|call\b|facetime|video\s*chat|カメラ|通話|ビデオ|声が聞きたい/iu;
+const signal=/电话|来一通|拨一通|打给[你我]|拨给[你我]|拨过来|拨个号|听筒|来电|打个语音|语聊|开个麦|接吗|开个摄像头|能接不|能接嘛|打过来|接一下|接起来|通话|语音|开麦|连麦|接麦|麦克风|话筒|视频|摄像|镜头|前摄|后摄|连线|接通|听.{0,10}(?:声|你说|你讲|你聊|你开口)|听听你|见见你|说给我听|聊两句|面对面|当面聊|实时.{0,8}(?:说|聊|看|听)|开口|用嘴|直接说|打字|用说的|口头|响个铃|voice|call\b|facetime|video\s*chat|カメラ|通話|ビデオ|声が[聞闻]きたい/iu;
 export const mentionsCall=value=>signal.test(normalize(value));
 export function callCandidate(value){
   const t=normalize(value);

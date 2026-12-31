@@ -34,6 +34,19 @@ function Send-FixtureRequest($item){
     $script:worker.StandardInput.WriteLine((ConvertTo-BridgeLine $item))
     $script:worker.StandardInput.Flush()
 }
+function Send-FixtureGroup($tag,$content){
+    $line=ConvertTo-BridgeLine @{type='fixtureGroup';tag=$tag;content=$content;timestamp=[datetime]::UtcNow.ToString('o')}
+    foreach($slot in $script:slots.Values){
+        $slot.worker.StandardInput.WriteLine($line)
+        $slot.worker.StandardInput.Flush()
+    }
+    if($tag -in 'chat','again','astra','whale'){
+        Wait-TestState {
+            ($tag -eq 'whale' -or [IO.File]::Exists((Join-Path $env:LOCALAPPDATA "$tag-first.group"))) -and
+            ($tag -eq 'astra' -or [IO.File]::Exists((Join-Path $env:LOCALAPPDATA "$tag-second.group")))
+        }
+    }
+}
 function Write-State($phase){}
 $script:working=@('thinking')
 $script:needsConnection=@('chooseBot','failed','loading','disconnected')
@@ -54,6 +67,7 @@ try{
     $primary.openaiKey='primary'
     $id=[Guid]::NewGuid().ToString('N')
     $second=New-CompanionRecord $id '小满'
+    $second.preset='whale'
     $second.protocol='chat'
     $second.endpoint='http://localhost:11434/v1'
     $second.useEnv=$false
@@ -107,10 +121,44 @@ try{
     $firstWorker=$script:slots.astra.worker
     if($firstWorker.Id -eq $script:worker.Id){throw 'shared process'}
     if((Get-MemoryKey (Get-CompanionHome $id)) -eq (Get-MemoryKey $dir)){throw 'shared vault key'}
+    Start-GroupPair $false
+    if(!$script:groupCode){throw 'no group code'}
+    $pairCode=$script:groupCode
+    Send-FixtureGroup 'pair' $pairCode
+    Wait-TestState {!$script:groupCode -and $script:groupRooms.Count -eq 1}
+    Send-FixtureGroup 'chat' '来聊布丁吧'
+    if($script:slots.astra.report.turns -ne 1 -or $script:slots[$id].report.turns -ne 1){throw 'group entered private history'}
+    $pairFile=Join-Path $dir 'group-pairs.dpapi'
+    $saved=Read-Login $pairFile
+    if($saved.version -ne 1 -or $saved.rooms.Count -ne 1){throw 'paired group not saved'}
+    if($saved.rooms[0].groupName -cne '測試群名'){throw 'group name not saved'}
+    if($utf8.GetString([IO.File]::ReadAllBytes($pairFile)) -match 'room-first|room-second|owner|測試群名'){throw 'unsealed group'}
+    if(($saved|ConvertTo-Json -Depth 8) -match "$pairCode|布丁|焦糖|guest-|chat-|不存[進进]去"){throw 'unexpected group data saved'}
     Stop-CompanionWorker $id
     if($firstWorker.HasExited){throw 'stopped other worker'}
     Start-CompanionWorker $second
-    Wait-TestState {$script:slots[$id].phase -eq 'answered'}
+    Wait-TestState {$script:slots[$id].phase -eq 'answered' -and $script:groupRooms.Count -eq 1 -and
+        $script:groupState.astra -eq '已恢复' -and $script:groupState[$id] -eq '已恢复'}
+    $room=$saved.rooms[0].room
+    foreach($mode in 'astra','whale','both'){
+        Set-GroupMode $room $mode
+        $pair=(Read-Login $pairFile).rooms[0]
+        if($pair.mode -cne $mode -or $pair.peers.Count -ne 2 -or
+            ($pair.peers.target -join ',') -cne ($saved.rooms[0].peers.target -join ',')){throw 'lost group peers or mode'}
+        foreach($field in 'room','groupName','remark','proactive','quietMinutes','dailyLimit','repeat','attempts','day','waiting','whaleNext'){
+            if($pair.$field -cne $saved.rooms[0].$field){throw "group mode changed $field"}
+        }
+        if($mode -eq 'astra'){Send-FixtureGroup $mode '布丁要冷藏吗'}
+        if($mode -eq 'whale'){Send-FixtureGroup $mode '布丁配什么酱'}
+    }
+    Send-FixtureGroup 'stop' '停止群聊'
+    Send-FixtureGroup 'stop-period' '停止群聊。'
+    Send-FixtureGroup 'stop-slash' '/stop'
+    Send-FixtureGroup 'again' '今晚看星星吧'
+    if(!$script:groupRooms.ContainsKey($room) -or (Read-Login $pairFile).rooms[0].room -cne $room){throw 'group member removed pairing'}
+    Remove-GroupPair $room
+    Wait-TestState {!$script:groupRooms.Count}
+    if((Read-Login $pairFile).rooms.Count){throw 'stopped group retained'}
     if($script:slots[$id].report.turns -ne 2 -or $script:slots.astra.report.turns -ne 1){throw 'mixed context'}
     if($script:slots[$id].report.webMode -ne 'off'){throw 'implicit search'}
     if($script:slots[$id].report.callAvailable -or !$script:slots.astra.report.callAvailable){throw 'shared key'}

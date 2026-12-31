@@ -123,7 +123,7 @@ export const cameraMode=value=>value===undefined||value==='on'?'on':value==='inv
 export const cameraOn=(mode,video)=>mode==='on'||(mode==='invite'&&video===true);
 
 export function createCalls({key,subscription=false,readContext,callDefaults=()=>({}),recordingDefault=()=>'off',onCommit=()=>{},onStatus=()=>{},delegate,translate,
-  localAsr=false,localService='',recognizer=startAsr,canRecognize=model=>asrAvailable(undefined,model),describe,judge,
+  localAsr=false,localService='',recognizer=startAsr,canRecognize=model=>asrAvailable(undefined,model),describe,judge,chinese,
   companionName,provider=subscription?connectSubscription:connectLive,expose=tunnel,verify=verifyOrigin,phoneRoute=()=>null,now=Date.now,artwork=loadArtwork,avatar=loadAvatar,desktopPort=desktopCallPort,
   available=canSpeak,speech=openSpeech,residentSpeech,converterAvailable=canConvert,converter=openConverter,makeConversation=conversation,prewarm=false,
   inviteLifetime,maxDuration,callTuning=()=>defaults,conversionSettings=()=>undefined,previewVoice=()=>undefined,heartbeat=38000}){
@@ -404,6 +404,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       const wake=c.wake&&now()<c.wakeUntil;
       c.wakeUntil=0;
       return end(res,200,{...(companionName?{companionName}:{}),remaining:c.deadline-now(),duration:c.duration,topics:c.topics,video:c.video,...(c.desktop?{desktop:true}:{}),
+        ...(chinese?{chineseScript:chinese.options}:{}),
         ...(wake?{wake:true}:{}),
         ...(subscription?{subscription:true}:{}),...(relay?{sightTiming:c.sightTiming}:{}),
         ...(localAsr?{localAsr:true,localService:subscription?'subscription':localService,
@@ -596,6 +597,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     c.timer.unref();
     try{
       for(const [path,[name,type]] of files)c.files.set(path,{type,bytes:readFileSync(new URL('../../web/call/'+name,import.meta.url))});
+      c.files.set('/opencc.js',{type:'text/javascript; charset=utf-8',bytes:chinese?.browser??Buffer.alloc(0)});
       c.art=artwork();
       c.avatar=avatar();
       if(c.avatar?.code)c.files.set('/dragon-runtime.js',{type:'text/javascript; charset=utf-8',bytes:c.avatar.code});
@@ -643,9 +645,10 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
         c.portUnavailable=c.desktop&&!c.origin&&['EADDRINUSE','EACCES'].includes(e.code);
         if(c.fixed)c.phoneIssue=['EADDRINUSE','EACCES'].includes(e.code)?'occupied':c.origin?'route':'connector';
         stop('failed');
-        throw new Error(c.portUnavailable?'desktopPort':c.desktop?'desktop':c.fixed?'fixedTunnel':'tunnel');
       }
-      throw new Error('cancelled');
+      // The connector exit handler and the setup timer may already have stopped this call.
+      if(c.phase!=='failed')throw new Error('cancelled');
+      throw new Error(c.portUnavailable?'desktopPort':c.desktop?'desktop':c.fixed?'fixedTunnel':'tunnel');
     }
   }
   return {invite,stop,refreshInvitation,
