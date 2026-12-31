@@ -21,7 +21,7 @@ export function bundleType(root=depot){
   }catch{}
   return '';
 }
-export const offlineHint='离线文件缺失或损坏，请重新解压，或在安装菜单输入 M 切换下载源。';
+export const offlineHint='离线文件缺失或损坏，请检查本机文件，或在安装菜单输入 M 切换下载源。';
 
 const github=url=>['https://gh-proxy.com/'+url,'https://gh-proxy.org/'+url];
 // ModelScope has its own namespaces and commit IDs. Pair only the files in
@@ -48,6 +48,14 @@ pinAsr(qwenAsrFiles,'jkman2023/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25','fb4d
 export const ttsModels=JSON.parse(readFileSync(new URL('models.json',import.meta.url),'utf8'));
 for(const {repo,revision,files,modelscope} of ttsModels){
   if(modelscope)pin(hf+repo+'/resolve/'+revision+'/',modelscope.repo,modelscope.revision,files.map(f=>f.file));
+}
+// The INT4 checkpoint has a different publisher. Only identical, pinned
+// tokenizer and config files can be fetched from the BF16 mirror.
+const original=ttsModels.find(m=>m.repo==='BreezeBlue/Breeze-TTS-2');
+const int4=ttsModels.find(m=>m.repo==='alimpfard/breeze-tts-2-int4');
+if(original?.modelscope&&int4&&!int4.modelscope){
+  const same=int4.files.filter(f=>original.files.some(v=>v.file===f.file&&v.sha256===f.sha256&&v.bytes===f.bytes));
+  pin(hf+int4.repo+'/resolve/'+int4.revision+'/',original.modelscope.repo,original.modelscope.revision,same.map(f=>f.file));
 }
 const familyOf=url=>mirrors.get(url)?.family??new URL(url).host;
 const routes=[

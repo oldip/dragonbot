@@ -6,7 +6,7 @@ import {withProgress} from './progress.mjs';
 import {depot,offlineHint,registries,sourceMode} from './sources.mjs';
 
 // Only the temporary installation lock references local tarballs. Verify
-// with the shipped lock, never with hashes supplied by the offline bundle.
+// against the project lock, never against hashes from the local cache.
 export function localPackage(integrity,root=depot){
   if(!/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity))throw Error('离线 npm 依赖缺少 SHA-512');
   const digest=Buffer.from(integrity.slice(7),'base64').toString('hex');

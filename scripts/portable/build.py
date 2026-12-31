@@ -1,4 +1,4 @@
-"""Rebuild the Windows portable releases from a known full *offline installer*."""
+"""Build both Windows portable editions from verified local dependencies."""
 import argparse
 from pathlib import Path
 import os
@@ -34,17 +34,17 @@ def install_env(profile):
 
 def provision(offline, expected, build):
     if not re.fullmatch('[a-fA-F0-9]{64}', expected) or digest(offline) != expected.lower():
-        raise ValueError('完整离线安装包 SHA-256 不匹配。')
+        raise ValueError('构建依赖的 ZIP 文件与指定的 SHA-256 不匹配。')
     with zipfile.ZipFile(offline) as z:
         names = set()
         for i in z.infolist():
             n = i.filename
             if (not n.startswith('DragonBot/') or any(p in ('', '.', '..') or p.endswith(('.', ' ')) for p in n.split('/'))
                     or '\\' in n or ':' in n or n.casefold() in names or i.external_attr >> 28 == 10):
-                raise ValueError('安装包内有异常路径')
+                raise ValueError('构建依赖的 ZIP 文件内有异常路径')
             names.add(n.casefold())
         if 'dragonbot/offline/bundle.json' not in names:
-            raise ValueError('需要完整离线安装包')
+            raise ValueError('缺少构建依赖清单，请检查输入的 ZIP 文件。')
     build.mkdir(parents=True, exist_ok=False)
     check_item(build)
     win = Path(os.environ['SystemRoot'])/'System32'
@@ -59,13 +59,13 @@ def provision(offline, expected, build):
         raise ValueError('需使用校验过的便携 Node.js。请检查构建机 PATH。')
     env.update(npm_execpath=str(node.parent/'node_modules/npm/bin/npm-cli.js'),
                PATH=str(node.parent)+os.pathsep+env['PATH'])
-    run([node, 'scripts/setup.mjs', '--source', 'offline', '--default', '--zh', '--ja', '--breeze', '--qwen-asr'], work)
+    run([node, 'scripts/setup.mjs', '--source', 'offline', '--default', '--ja', '--breeze', '--qwen-asr'], work)
 
 
 def main():
-    parser = argparse.ArgumentParser(description='从可信的完整离线安装包构建 DragonBot 绿色版')
-    parser.add_argument('--offline', type=Path, required=True)
-    parser.add_argument('--sha256', required=True)
+    parser = argparse.ArgumentParser(description='构建 DragonBot 完整绿色版和轻量绿色版')
+    parser.add_argument('--offline', type=Path, required=True, help='维护者准备的构建依赖 ZIP 文件')
+    parser.add_argument('--sha256', required=True, help='来自可信来源的构建依赖 ZIP 文件校验值')
     parser.add_argument('--work', type=Path, required=True, help='全新的隔离构建目录')
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()

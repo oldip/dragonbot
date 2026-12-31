@@ -10,7 +10,7 @@ import {projectRoot} from '../../src/paths.mjs';
 // No GUI process, QQ connection, native build, or real startup folder.
 test('Only the current installation can change its own Windows startup shortcut',
   {skip:process.platform !== 'win32'}, t => {
-    const folder = mkdtempSync(join(tmpdir(), 'DragonBot 快捷方式 & (links)! '));
+    const folder = mkdtempSync(join(tmpdir(), 'DragonBot 快捷方式 🐉 & (links)! '));
     t.after(() => rmSync(folder,{recursive:true,force:true,maxRetries:3}));
     mkdirSync(join(folder,'links'));
     const launch = join(folder,'启动 DragonBot.cmd');
@@ -29,12 +29,19 @@ function Show-Feedback {}
 $uiStartup=[pscustomobject]@{IsChecked=$false; IsEnabled=$false}
 $uiStartupHint=[pscustomobject]@{Text=''}
 $launch=Get-DragonLauncher
+$short=(New-Object -ComObject Scripting.FileSystemObject).GetFolder($launchRoot).ShortPath
+if($short){
+    $launchRoot=$short
+    if((Get-DragonLauncher) -ne $launch){throw '8.3 alias changed the launcher identity'}
+}
 Read-AutoStart
 if(!$uiStartup.IsEnabled -or $uiStartup.IsChecked){throw 'clean profile'}
 $uiStartup.IsChecked=$true
 Change-AutoStart
 $link=Get-DragonStartup $folder $launch
-if(!$uiStartup.IsChecked -or !$link -or $link.target -ne $launch -or $link.args -ne '--background'){throw 'enable'}
+if(!$uiStartup.IsChecked -or !$link -or $link.target -ne $launch -or $link.args -ne '--background'){
+    throw "startup link verification failed (created=$([bool]$link), correct target=$($link.target -eq $launch), background=$($link.args -eq '--background'))"
+}
 $script:disabled=$true
 Read-AutoStart
 if($uiStartup.IsEnabled -or $uiStartup.IsChecked){throw 'disabled by Windows'}
@@ -50,9 +57,8 @@ if(!$uiStartup.IsChecked -or !$uiStartup.IsEnabled){throw 'legacy'}
 New-DragonShortcut (Join-Path $folder 'DragonBot.lnk') $launch $true
 Read-AutoStart
 if($uiStartup.IsEnabled -or ![IO.File]::Exists($old)){throw 'conflict'}
-$other=(New-Object -ComObject WScript.Shell).CreateShortcut($old)
-$other.TargetPath=$iconPath
-$other.Save()
+$other=New-DragonShellLink
+try{$other.Save($old,$iconPath,'',$iconPath,'Unrelated')}finally{$other.Dispose()}
 [IO.File]::Delete($link.path)
 $uiStartup.IsChecked=$false
 Change-AutoStart

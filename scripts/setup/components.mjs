@@ -14,15 +14,15 @@ export const components={
   preview:'电脑面板动态预览 · WebView2 组件',
   phone:'手机通话 · Cloudflare 隧道程序',
   ffmpeg:'FFmpeg · 处理动图、视频和音频',
-  zh:'中文和日语语音 · VoxCPM 2，内置中文声线「大肥鱼」，约 5.0 GB 权重',
   ja:'日语语音 · Irodori v5 Small，内置「银龙」，约 5.2 GB 权重',
   rvc:'连接已有 RVC 目录',
   silver:'银龙形象 · 约 19 MB，仅限个人非商业使用',
   cubism:'标准 Live2D · 指定官方 Cubism Web 5 R6 压缩包',
   asr:'本地识别 · 文字模型通话，SenseVoice 约 240 MB，另需中文或日语配音',
   whale:'大肥鱼形象 · 蓝鲸女仆，约 16 MB，非商业使用（CC BY-NC-SA 4.0）',
-  breeze:'中文语音 · Breeze TTS 2，内置「大肥鱼」，约 7.7 GB 权重',
-  'qwen-asr':'Qwen3-ASR 0.6B INT8 · 本地识别，约 987 MB，可单独装，另需中文或日语配音'
+  'breeze-int4':'中文配音 · Breeze TTS 2 INT4（大肥鱼默认），约 4.23 GB，显存 8 GB 及以下推荐 INT4',
+  breeze:'中文配音 · Breeze TTS 2 原版（BF16），约 7.7 GB',
+  'qwen-asr':'Qwen3-ASR 0.6B INT8 · 本地语音识别（非必需，约 987 MB），准确率可能比 SenseVoice 更高'
 };
 const esbuildHash='c7bee37877d0aa6a046e52783fa0a2cf1a9ce5579d68bb3083bda99d4bff18ef';
 const esbuildPackage='sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==';
@@ -102,8 +102,8 @@ export async function installComponent(name,values,{local,npm,repair}){
         url:'https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe'});
       return '已安装，未开启隧道';
     case 'ffmpeg':return portableFfmpeg(local);
-    case 'zh':case 'ja':return installTts(local,name);
-    case 'breeze':return values.length?linkBreeze(local,values[0]):installTts(local,name);
+    case 'ja':return installTts(local,name);
+    case 'breeze':case 'breeze-int4':return values.length?linkBreeze(local,values[0],name):installTts(local,name);
     case 'rvc': {
       const {models,indices}=linkRvc(local,values[0]);
       return models.length+' 个模型、'+indices.length+' 个索引。可在通话设置里切换';

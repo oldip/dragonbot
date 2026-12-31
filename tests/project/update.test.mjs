@@ -99,6 +99,20 @@ test('source ZIP saves previous files once and subsequently refuses to replace l
   assert.equal(readFileSync(join(root,'desktop/panel.ps1'),'utf8'),'edited by user');
   assert.deepEqual(readdirSync(store),[backup]);
 });
+test('source updates skip only the repository CI workflow and never take ownership of it',t=>{
+  const root=temp(t),workflow='.github/workflows/test.yml';
+  write(root,fixture(false));
+  const plan=files=>planArchive(root,installation(root,false),pack(files),sha);
+  const target=fixture(false,next);
+  const {files,changes}=plan({...target,[workflow]:'CI only'});
+  assert(!files.has(workflow));
+  assert(!changes.some(c=>c.name===workflow));
+  assert(!Object.hasOwn(JSON.parse(changes.at(-1).data).sha256,workflow));
+  assert.throws(()=>plan(fixture(false,next,{[workflow]:'listed'})));
+  for(const name of ['.github/workflows/Test.yml','.github/workflows/extra.yml','bug和更新.md'])
+    assert.throws(()=>plan({...target,[name]:'extra'}));
+  assert.throws(()=>unpack(pack({[workflow]:'CI only'},'DragonBot'),true));
+});
 test('wrong platform, release number, file hashes and partial manifests are rejected',t=>{
   const root=temp(t),files=fixture(true),target=fixture(true,next);
   write(root,files);

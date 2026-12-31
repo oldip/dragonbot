@@ -1,5 +1,4 @@
 """Windows x64 portable payload. Only read a clean, isolated installer stage."""
-from collections import defaultdict
 from pathlib import PurePosixPath
 import hashlib
 import re
@@ -8,7 +7,7 @@ import stat
 NODE = 'node-v24.24.0-win-x64'
 PYTHON = 'cpython-3.12.14-windows-x86_64-none'
 WEBVIEW = 'components/webview2/1.0.4443.33'
-ENGINES = {'v': 'VoxCPM', 'i': 'Irodori-TTS', 'b': 'BreezeTTS-2'}
+ENGINES = {'i': 'Irodori-TTS', 'b': 'BreezeTTS-2'}
 NODE_HASH = '48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e'
 SKIP = {'__pycache__', '.git', '.cache', '.bin', 'direct_url.json', 'uv_cache.json',
         'uv_build.json', 'uv_build.toml', '.package-lock.json'}
@@ -84,8 +83,8 @@ def python_payload(local, result):
 
     # Each worker starts a real copy of CPython beside a relative ._pth.
     # No pyvenv.cfg, generated console entrypoints, user site or PATH lookup.
-    # Common packages are shared only when their entire trees are identical.
-    trees = defaultdict(dict)
+    # The two engines use different PyTorch versions. Keep each package
+    # alongside its native libraries, isolated from the other engine.
     for key, name in ENGINES.items():
         project = checked(home, name)
         for rel, path in tree(project, lambda n: n in {'.venv', '.dragonbot-setup'}):
@@ -96,31 +95,14 @@ def python_payload(local, result):
             return name in {'torch/include', 'gradio/templates', 'gradio/_frontend_code'} or name.endswith('.lib')
         site = checked(project, '.venv/Lib/site-packages')
         for rel, path in tree(site, skip):
-            top = rel.split('/')[0]
-            trees[top].setdefault(key, {})[rel] = path
+            result[dst+'lib/'+key+'/'+rel] = path
         for file in ('python.exe', 'python312.dll', 'python3.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'):
             result[dst+name+'/.venv/Scripts/'+file] = checked(python, file)
-    # Keep adjacent native libraries with their importing packages. All other
-    # distributions remain separate even if some of their files happen to match.
-    common = ('torch', 'torchaudio', 'torchgen', 'functorch')
-    for top, copies in trees.items():
-        if top in common and 'i' in copies and 'v' in copies:
-            a, b = copies['v'], copies['i']
-            if a.keys() == b.keys() and all(a[p].samefile(b[p]) or digest(a[p]) == digest(b[p]) for p in a):
-                copies['vi'] = copies.pop('v')
-                del copies['i']
-        for group, files in copies.items():
-            for rel, path in files.items():
-                result[dst+'lib/'+group+'/'+rel] = path
-    for key, name in ENGINES.items():
         paths = ['py/Lib', 'py/DLLs', 'lib/'+key]
-        if key in 'vi':
-            paths.append('lib/vi')
         pth = ''.join('..\\..\\..\\' + p.replace('/', '\\') + '\r\n' for p in paths)
         result[dst+name+'/.venv/Scripts/python312._pth'] = pth.encode('ascii')
-    for name in ('models/VoxCPM2', 'cache/hf/hub'):
-        for rel, path in tree(checked(home, name)):
-            result[dst+name+'/'+rel] = path
+    for rel, path in tree(checked(home, 'cache/hf/hub'), lambda rel: rel.casefold() == 'models--openbmb--voxcpm2'):
+        result[dst+'cache/hf/hub/'+rel] = path
 
 
 def components(build, full):
@@ -153,6 +135,6 @@ def components(build, full):
     for rel, path in tree(checked(stage, 'offline/licenses')):
         result['app/licenses/'+rel] = path
     # Preserve upstream origins and checksums as a provenance document. This
-    # does not enable the offline installer or distribute the download cache.
+    # does not change the default download source or include the download cache.
     result['app/licenses/installer-origins.json'] = checked(stage, 'offline/manifest.json')
     return result

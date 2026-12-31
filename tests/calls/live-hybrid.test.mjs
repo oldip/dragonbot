@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {webcrypto,randomBytes} from 'node:crypto';
 import {setTimeout as wait,setImmediate as flush} from 'node:timers/promises';
 import {EventEmitter} from 'node:events';
-import {conversation,exchange} from '../../src/calls/live-hybrid.mjs';
+import {conversation,exchange,voiceFeed} from '../../src/calls/live-hybrid.mjs';
 import {liveSession,listenSession,connectLive} from '../../src/calls/live-model.mjs';
 import {validOffer,createCalls} from '../../src/calls/live.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
@@ -74,6 +74,12 @@ test('hybrid media packets are bound to one call, sequence and capture request',
   assert.equal(await s.openImage(ip,'frame:c'),img.toString('base64'));
   await assert.rejects(s.openImage(ip,'frame:d'));
   assert.equal(await s.openImage(await a.pack(Buffer.from('invalid'),'frame:c'),'frame:c'),null);
+  const sightTag='sight:1:'+token();
+  const jpeg=size=>Buffer.concat([img.subarray(0,3),Buffer.alloc(size-5),img.subarray(-2)]);
+  const atLimit=jpeg(1024*1024);
+  assert.equal(await s.openImage(await a.pack(atLimit,sightTag),sightTag),atLimit.toString('base64'));
+  assert.equal(await s.openImage(await a.pack(jpeg(1024*1024+1),sightTag),sightTag),null);
+  assert.equal(await s.openImage(await a.pack(jpeg(160001),'frame:c'),'frame:c'),null);
   await assert.rejects(exchange('invalid'));
 });
 
@@ -100,6 +106,297 @@ test('opted-in deep calls keep all played answers while delegation stays short',
   const last=c.poll(c.version);ac.abort();
   assert.equal(await last,null);assert.equal(await c.poll(-1),null);
   assert.equal(s.closed,1);assert.equal(c.resume().length,12);
+});
+test('local ASR speaks the first clause before the model finishes, buffers the rest and commits exactly once',async t=>{
+  const final=Promise.withResolvers(),second=Promise.withResolvers(),calls=[],seen=[],faces=[];
+  const one='这只猫在偷看你，',two='你假装没看见。别回头！',out=one+two;
+  const voice={model:'breeze-int4',ready:Promise.resolve(audio),close(){},
+    async stream(line,tone,signal,emit){
+      calls.push([line,tone]);
+      emit('AAAA');
+      if(line===two)second.resolve();
+      return {duration:900};
+    }};
+  const {c,next}=setup(t,{voice,language:'zh',streaming:true,modelStreaming:true,fullContext:true,
+    sight:{speech(...args){seen.push(args);}},
+    faces:{decide(side,line){faces.push([side,line]);},cancel(){}},
+    delegate:async p=>{
+      assert.equal(p.onSpeechText({text:'嗯，',tone:'warm'}),false);
+      assert.equal(p.onSpeechText({text:'今天的价格是3.',tone:'warm'}),false);
+      assert.equal(p.onSpeechText({text:'今天的价格是3,000',tone:'warm'}),false);
+      assert.equal(p.onSpeechText({text:one,tone:'tease'}),true);
+      return final.promise;
+    }});
+  c.start();confirm(c,(await next('speak')).id);
+  const user='刚才怎么啦？';
+  c.listen({...fragment(1,user),measure:{seq:1,asrMs:1,at:performance.now()}});
+  const first=await next('pcm');
+  assert.equal(first.zh,one);assert.equal(first.timing.seq,1);
+  assert(c.control({action:'began',id:first.id}));
+  final.resolve({out,tone:'tease'});
+  await second.promise;await flush();
+  assert.deepEqual(calls,[[one,'tease'],[two,'tease']]);
+  assert.deepEqual(faces,[['input',user],['output',one]]);
+  assert.equal((await c.poll(-1)).value.id,first.id);
+  assert.equal(c.resume().length,0);
+  assert(c.control({action:'played',id:first.id}));
+  const last=await next('pcm');
+  assert.notEqual(last.id,first.id);
+  assert.equal(last.zh,two);assert.equal(last.timing,undefined);assert.equal(last.aux,false);
+  assert.equal(c.resume().length,0);
+  confirm(c,last.id);
+  assert.equal(c.control({action:'played',id:last.id}),false);
+  assert.deepEqual(c.resume(),[{user,assistant:out}]);
+  assert.deepEqual(seen,[['user',user],['assistant',out]]);
+});
+test('a late PCM caption preserves retries, unread chunks and the end marker',async()=>{
+  for(const phase of ['middle','before end','after end']){
+    const feed=voiceFeed(),clip={type:'pcm',header:{id:'a'},chunks:['AAAA']};
+    const caption={type:'subtitle',id:'a',zh:'月亮真美。'};
+    feed.publish(clip);
+    const prefix=await feed.poll(0);
+    clip.chunks.push('BBBB');feed.publish(clip);
+    if(phase==='middle')feed.publish(caption);
+    clip.chunks.push('CCCC');feed.publish(clip);
+    if(phase==='before end')feed.publish(caption);
+    clip.duration=1200;feed.publish(clip);
+    if(phase==='after end')feed.publish(caption);
+    assert(prefix.current());
+    let cursor=prefix.seq,done=0,translated=0,played=prefix.value.chunks.slice();
+    while(cursor<feed.version){
+      const snap=await feed.poll(cursor),m=snap.value;
+      assert.deepEqual((await feed.poll(cursor)).value,m);
+      assert(snap.seq>cursor);cursor=snap.seq;
+      if(m.type==='subtitle'){
+        assert.deepEqual(m,caption);translated++;
+        assert.equal(played.length,phase==='middle'?2:3);
+        assert.equal(done,Number(phase==='after end'));
+      }else{
+        assert.equal(m.offset,played.length);
+        played.push(...m.chunks);
+        if(m.done)done++;
+      }
+    }
+    assert.deepEqual(played,clip.chunks);assert.equal(done,1);assert.equal(translated,1);
+    feed.publish({type:'idle'});assert(!prefix.current());feed.close();
+  }
+});
+test('local Japanese PCM supports captions while streaming and after the first clip ends',async t=>{
+  for(const phase of ['before began','during playback','after played']){
+    const first='月がきれいだね。',rest='見てごらん。',out='月亮真美。快看。';
+    const finish=Promise.withResolvers(),final=Promise.withResolvers();
+    const {c,next}=setup(t,{sight:{speech(){}},streaming:true,modelStreaming:true,
+      voice:{model:'test-voice',ready:Promise.resolve(audio),close(){},async stream(line,tone,signal,emit){
+        emit('AAAA');
+        if(line===first){await finish.promise;emit('BBBB');}
+        return {duration:1200};
+      }},
+      delegate:p=>{
+        assert(p.onSpeechText({text:first,tone:'soft'}));
+        return final.promise;
+      }});
+    const translate=async()=>{final.resolve({out,ja:first+rest,tone:'soft'});await flush();};
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'看到月亮了吗？'));
+    const head=await next('pcm'),cursor=c.version;
+    assert(head.captionPending);assert.equal(head.zh,'');assert(!head.done);
+    if(phase==='before began'){await translate();assert.equal(c.version,cursor);}
+    assert(c.control({action:'began',id:head.id}));
+    if(phase==='during playback')await translate();
+    finish.resolve();await flush();
+    let packet=await c.poll(cursor);
+    if(phase!=='after played'){
+      assert.deepEqual(packet.value,{type:'subtitle',id:head.id,zh:out});
+      packet=await c.poll(packet.seq);
+    }
+    assert.deepEqual(packet.value.chunks,['BBBB']);assert(packet.value.done);
+    assert(c.control({action:'played',id:head.id}));
+    assert.deepEqual(c.resume(),[]);
+    if(phase==='after played')await translate();
+    const tail=(await c.poll(packet.seq)).value;
+    assert.equal(tail.type,'pcm');assert(tail.done);assert.equal(tail.zh,'');
+    if(phase==='after played')assert.deepEqual(tail.subtitle,{id:head.id,zh:out});
+    else assert(!tail.subtitle);
+    confirm(c,tail.id);
+    assert.deepEqual(c.resume(),[{user:'看到月亮了吗？',assistant:out}]);
+  }
+});
+test('an early Japanese clip can finish before its caption, even if the next poll skips the subtitle update',async t=>{
+  for(const rest of ['','それは秘密だよ。']){
+    const final=Promise.withResolvers(),ja='月がきれいだね。',out='月亮真美。'+(rest?'那是个秘密。':'');
+    const {c,next,spoken}=setup(t,{sight:{speech(){}},modelStreaming:true,delegate:p=>{
+      assert(p.onSpeechText({text:ja,tone:'soft'}));
+      return final.promise;
+    }});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'看见了吗？'));
+    const first=await next('speak');
+    assert.equal(first.zh,'');
+    assert(first.captionPending);
+    confirm(c,first.id);
+    assert.deepEqual(c.resume(),[]);
+    const cursor=c.version;
+    final.resolve({out,ja:ja+rest,tone:'soft'});
+    await flush();
+    const {value,seq}=await c.poll(cursor);
+    assert.deepEqual(value.subtitle,{id:first.id,zh:out});
+    if(rest){
+      assert.equal(value.type,'speak');assert.equal(value.zh,'');confirm(c,value.id);
+      assert.equal((await c.poll(seq)).value.subtitle,undefined);
+    }else assert.equal(value.type,'idle');
+    await next('idle');
+    assert.equal(spoken.map(s=>s.ja).join(''),ja+rest);
+    assert.deepEqual(c.resume(),[{user:'看见了吗？',assistant:out}]);
+  }
+});
+test('a late Chinese subtitle never replaces Japanese audio still awaiting a start acknowledgement',async t=>{
+  for(const started of [true,false]){
+    const final=Promise.withResolvers(),ja='聞こえるよ',out='我听得见。';
+    const {c,next}=setup(t,{sight:{speech(){}},modelStreaming:true,delegate:p=>{
+      assert.equal(p.onSpeechText({text:ja,tone:'soft'}),false);
+      assert(p.onSpeechText({text:ja,tone:'soft',complete:true}));
+      return final.promise;
+    }});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'听清了吗？'));
+    const first=await next('speak'),cursor=c.version;
+    assert(first.captionPending);assert.equal(first.zh,'');
+    if(started)assert(c.control({action:'began',id:first.id}));
+    final.resolve({out,ja,tone:'soft'});
+    await flush();
+    if(!started){
+      assert.equal(c.version,cursor);
+      assert.equal((await c.poll(0)).value.type,'speak');
+      assert(c.control({action:'began',id:first.id}));
+    }
+    const {seq,value}=await c.poll(cursor);
+    assert.deepEqual(value,{type:'subtitle',id:first.id,zh:out});
+    assert(c.control({action:'began',id:first.id}));
+    assert.equal(c.version,seq);
+    assert.deepEqual(c.resume(),[]);
+    assert(c.control({action:'played',id:first.id}));
+    assert.deepEqual((await c.poll(seq)).value,{type:'idle'});
+    assert.deepEqual(c.resume(),[{user:'听清了吗？',assistant:out}]);
+  }
+});
+test('Chinese ready during synthesis rides the first Japanese packet exactly once',async t=>{
+  const synthesized=Promise.withResolvers(),started=Promise.withResolvers(),ja='待ってたよ。',out='等你呢。';
+  const {c,next}=setup(t,{sight:{speech(){}},modelStreaming:true,voice:{ready:Promise.resolve(audio),close(){},
+    speak(line){assert.equal(line,ja);started.resolve();return synthesized.promise;}},
+    delegate:async p=>{
+      assert(p.onSpeechText({text:ja,tone:'soft'}));
+      await started.promise;
+      return {ja,out,tone:'soft'};
+    }});
+  c.start();confirm(c,(await next('speak')).id);
+  c.listen(fragment(1,'还在吗？'));
+  await started.promise;await flush();synthesized.resolve(audio);
+  const packet=await next('speak'),cursor=c.version;
+  assert.equal(packet.zh,out);assert(!packet.captionPending);
+  confirm(c,packet.id);
+  assert.deepEqual((await c.poll(cursor)).value,{type:'idle'});
+});
+for(const streaming of [false,true])test('an interrupted Japanese head cannot attach its final translation to the next question ('+(streaming?'PCM':'whole')+')',async t=>{
+  const final=Promise.withResolvers(),ja='私はね。',out='我的话。';
+  const voice={ready:Promise.resolve(audio),close(){},speak:async()=>audio,
+    async stream(line,tone,signal,emit){emit('AAAA');return {duration:1200};}};
+  const type=streaming?'pcm':'speak';
+  const {c,next}=setup(t,{sight:{speech(){}},modelStreaming:true,voice,streaming,fullContext:true,delegate:p=>{
+    if(p.question==='等等，先听我说。'){
+      assert.deepEqual(p.callTimeline,[]);return text;
+    }
+    assert(p.onSpeechText({text:ja,tone:'soft'}));
+    return final.promise;
+  }});
+  c.start();confirm(c,(await next('speak')).id);
+  c.listen(fragment(1,'你怎么想？'));
+  const first=await next(type);
+  assert(c.control({action:'began',id:first.id}));
+  c.listen(fragment(2,'等等，先听我说。'));
+  final.resolve({ja,out,tone:'soft'});
+  const packet=await next(type);
+  assert.equal(packet.zh,text.out);assert(!packet.subtitle);
+  await flush();
+  confirm(c,packet.id);
+  assert.deepEqual(c.resume(),[{user:'等等，先听我说。',assistant:text.out}]);
+});
+test('broken, skipped, or interrupted streams cannot append a late tail or commit the abandoned turn',async t=>{
+  for(const action of ['skipped','interrupt','format','disconnect']){
+    const final=Promise.withResolvers(),head='听见了呀。',out=head+'这句不应该播放。';
+    let signal;
+    const {c,next,spoken}=setup(t,{language:'zh',sight:{speech(){}},modelStreaming:true,delegate:p=>{
+      if(signal)return {out:'你说。',tone:'quiet'};
+      signal=p.signal;
+      assert(p.onSpeechText({text:head,tone:'tease'}));
+      return final.promise;
+    }});
+    c.start();confirm(c,(await next('speak')).id);c.listen(fragment(1,'我说的话你听见了吗？'));
+    const first=await next('speak');
+    assert(c.control({action:'began',id:first.id}));
+    if(action==='skipped')assert(c.control({action,id:first.id}));
+    if(action==='interrupt')c.listen(fragment(2,'等等，先听我说。'));
+    if(action==='disconnect')final.reject(Error('lost'));
+    else final.resolve({out:action==='format'?'改口了。':out,tone:'tease'});
+    await flush();
+    assert(signal.aborted);assert.deepEqual(c.resume(),[]);
+    assert.equal(c.control({action:'played',id:first.id}),false);
+    if(action==='interrupt'){
+      confirm(c,(await next('speak')).id);
+      assert.deepEqual(c.resume(),[{user:'等等，先听我说。',assistant:'你说。'}]);
+    }
+    assert(!spoken.some(s=>s.ja.includes('不应该播放')));
+  }
+});
+test('model streaming defaults off without disabling the selected Breeze playback path',async t=>{
+  for(const streaming of [false,true]){
+    const calls=[],out='等一下。我马上来！';
+    const {c,next}=setup(t,{sight:{speech(){}},language:'zh',streaming,voice:{ready:Promise.resolve(audio),
+      close(){},model:'breeze',
+      async speak(line){calls.push(['speak',line]);return audio;},
+      async stream(line,tone,signal,emit){calls.push(['pcm',line]);emit('AAAA');return {duration:900};}},
+      delegate:p=>{assert.equal(p.onSpeechText,undefined);return {out,tone:'tease'};}});
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'快来快来！'));
+    const type=streaming?'pcm':'speak',reply=await next(type);
+    assert.equal(reply.zh,out);
+    assert.deepEqual(calls,[[type,out]]);
+    await flush();confirm(c,reply.id);
+    assert.deepEqual(c.resume(),[{user:'快来快来！',assistant:out}]);
+  }
+});
+test('a streamed model can start a whole Breeze clip before the final text arrives',async t=>{
+  const final=Promise.withResolvers(),calls=[],first='等一下。',rest='我马上来！',user='快来快来！';
+  const {c,next}=setup(t,{sight:{speech(){}},language:'zh',modelStreaming:true,streaming:false,
+    voice:{ready:Promise.resolve(audio),close(){},model:'breeze-int4',async speak(line){calls.push(line);return audio;}},
+    delegate:p=>{
+      assert(p.onSpeechText({text:first,tone:'tease'}));
+      return final.promise;
+    }});
+  c.start();confirm(c,(await next('speak')).id);
+  c.listen(fragment(1,user));
+  const head=await next('speak');
+  assert.equal(head.zh,first);
+  assert.deepEqual(calls,[first]);
+  confirm(c,head.id);
+  assert.deepEqual(c.resume(),[]);
+  final.resolve({out:first+rest,tone:'tease'});
+  const tail=await next('speak');
+  assert.equal(tail.zh,rest);assert.equal(tail.aux,false);
+  assert.deepEqual(calls,[first,rest]);
+  confirm(c,tail.id);
+  assert.deepEqual(c.resume(),[{user,assistant:first+rest}]);
+});
+test('only explicit true on a local ASR call enables early Japanese speech',async t=>{
+  for(const options of [{sight:{speech(){}}},{sight:{speech(){}},modelStreaming:'true'},{modelStreaming:true}]){
+    const {c,next,input}=setup(t,options);
+    c.start();confirm(c,(await next('speak')).id);
+    c.listen(fragment(1,'那是什么颜色？'));
+    const reply=await next('speak');
+    assert.equal(input[0].onSpeechText,undefined);
+    assert.equal(reply.zh,text.out);
+    assert(!reply.captionPending);
+    confirm(c,reply.id);
+  }
 });
 test('full local context preserves the order of played turns and asides independently of post-call memory',async t=>{
   for(const remember of [false,true]){
@@ -422,6 +719,73 @@ test('only a fresh invitation can warm the voice, and only a connected phone can
   assert.equal((await send('action',{control:access,action:'camera',version:1,on:true,screen:true})).status,403);
   assert.ok((await send('end',{control:access})).ok);
   await wait(170);assert.equal(service.busy,false);assert.equal(closed,1);assert.equal(transportStopped,1);
+});
+test('encrypted PCM respects the off switch and needs worker and client support; retries read a contiguous prefix',async t=>{
+  for(const [mode,preference,request,expected] of [
+    ['off',false,{pcmPlayback:true,audioStreaming:true},false],
+    ['invalid',true,{pcmPlayback:'true'},false],
+    ['old phone',true,{},false],
+    ['legacy off',false,{breezeStreaming:true},false],
+    ['legacy on',true,{breezeStreaming:true},true],
+    ['old worker',true,{pcmPlayback:true},false],
+    ['other engine',true,{pcmPlayback:true},true],
+    ['breeze-int4',true,{pcmPlayback:true,audioStreaming:false},true]
+  ]){
+    const control=token(),client=await phone(),tail=Promise.withResolvers();
+    let live,push;
+    const worker={model:mode==='other engine'?'test-voice':mode==='breeze-int4'?mode:'breeze',ready:Promise.resolve(audio),close(){},
+      speak:async()=>audio,stream:mode==='old worker'?undefined:(line,tone,signal,emit)=>{
+        push=emit;return tail.promise;
+      }};
+    const service=createCalls({key:'unused',available:()=>true,
+      callTuning:()=>({audioStreaming:preference,ttsZh:mode==='off'?'slow':'whale'}),
+      residentSpeech:{call(){},borrow:({voiceId})=>voiceId==='slow'?worker:null},
+      speech:({voiceId})=>{assert.notEqual(voiceId,'slow');return worker;},
+      expose:async({port})=>({origin:'http://127.0.0.1:'+port,stop(){}}),
+      readContext:async()=>({}),provider:async o=>{live=o.hybrid;return {sdp:'answer',close(){}};}});
+    t.after(()=>service.stop());
+    const {origin,hash}=new URL(await service.invite());
+    async function post(path,data={}){
+      const r=await fetch(origin+'/api/'+path,{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},
+        body:JSON.stringify({control,...data})});
+      assert.ok(r.ok,path);return r.json();
+    }
+    const ticket=hash.slice(1);
+    const prefs=await post('check',{token:ticket});
+    assert.equal(prefs.audioStreaming,undefined,mode);
+    assert.equal(prefs.modelStreaming,undefined,mode);
+    const warm=await post('warm',{token:ticket,language:'zh'});
+    assert.ok(warm.ready);
+    const result=await post('session',{token:ticket,mode:'zh',sdp:base,pub:client.pub,...request});
+    assert.ok(result.realtime);await client.pair(result.pub);
+    await post('ping');
+    live.output(fragment(1,'先说一段。'));await flush();
+    if(!expected){
+      assert.equal((await live.poll(0)).value.type,'speak',mode);
+      assert.equal(push,undefined);service.stop();continue;
+    }
+    const data=Buffer.alloc(48000,3).toString('base64');
+    push(data);push(data);push(data);
+    const first=await post('next',{after:0});
+    assert.ok(!JSON.stringify(first).includes(data));
+    const prefix=await client.read(first.packet,'reply:'+first.seq);
+    assert.equal(prefix.offset,0);assert.equal(prefix.zh,'先说一段。');
+    assert.deepEqual(prefix.chunks,[data,data]);assert.equal(prefix.done,false);
+    assert.ok(first.seq<live.version); // valid despite newer chunks
+    tail.resolve({duration:3000});await flush();
+    const retry=await post('next',{after:0});
+    assert.equal(retry.seq,first.seq);
+    assert.deepEqual(await client.read(retry.packet,'reply:'+retry.seq),prefix);
+    const end=await post('next',{after:first.seq});
+    assert.equal(end.seq,live.version);
+    assert.deepEqual(await client.read(end.packet,'reply:'+end.seq),
+      {type:'pcm',id:prefix.id,offset:2,chunks:[data],done:true});
+    assert.ok((await post('action',{action:'began',id:prefix.id})).accepted);
+    assert.ok((await post('action',{action:'played',id:prefix.id})).accepted);
+    const idle=await post('next',{after:0});
+    assert.equal((await client.read(idle.packet,'reply:'+idle.seq)).type,'idle');
+    service.stop();
+  }
 });
 test('hybrid calls reuse the QQ assistant and conversation, never send camera input to web search',async t=>{
   let hook,request,requests=0,seen=0;

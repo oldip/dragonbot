@@ -2,6 +2,7 @@ import {existsSync,lstatSync,readFileSync,renameSync,mkdirSync,mkdtempSync,rmSyn
 import {dirname,join,resolve} from 'node:path';
 import {unzipSync} from 'fflate';
 import {contained,sha256} from '../setup/files.mjs';
+import {ciWorkflow} from '../source.mjs';
 
 const sourceList='scripts/source-files.json',receipt='app/release.json';
 const marker='local/github-source.json';
@@ -72,6 +73,9 @@ export function unpack(bytes,portable){
       throw Error('更新包超出大小限制。');
     if(directory)return false;
     const path=parts.join('/');
+    // GitHub zipballs can contain the repository's CI file. Count and
+    // validate it above, but never inflate, install or track it as source.
+    if(!portable&&path===ciWorkflow)return false;
     if(!(portable&&path===receipt))owned(path,portable);
     return true;
   }});

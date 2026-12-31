@@ -54,7 +54,7 @@ let hybrid=false,liveLocal=false,warming,warmReady=false,relayKey,rx=0,lastHeard
 let cameraSlot,camTrack,camRequest=0,camEpoch=0,lens='user',camBusy='',sharing=false;
 let videoSource='',pendingVideo=null,sharePreview;
 let cameraDefault=false,joinWithVideo=false;
-let subscription=false,sightJob,sightTiming,sightHint='',transcriptSeq=0;
+let subscription=false,sightJob,sightTiming,sightEdges,sightHint='',transcriptSeq=0;
 let localAsr=false,micBridge=null,asrPauseMs;
 let phaseHint='',camProblem='',playingId='';
 let topicClock,micLevel,remoteLevel,topicBusy=false,liveCue=null;
@@ -152,6 +152,7 @@ const sceneDetector=window.AstraScene?.();
 const topics=window.AstraTopics({
   ready:canChat,makeId:()=>newControl(),
   async offer(id,{scene,unanswered}){
+    window.AstraTiming?.aside();
     const audioOnly=!livePicture();
     if(scene&&audioOnly)return false;
     if(localAsr){
@@ -417,6 +418,26 @@ function videoMuted(track){
   watchQuiet();
   note();
 }
+async function cameraStream(desired,flip,current){
+  const facingMode=flip?{exact:desired}:{ideal:desired};
+  const get=video=>navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode,...video}});
+  // Keep the WebRTC sender's bandwidth and frame rate unchanged. Sampled
+  // calls only upload stills, so prefer a full native field of view there.
+  if(!subscription&&!localAsr)return get({
+    width:{ideal:960,max:1280},height:{ideal:720,max:1280},frameRate:{ideal:15,max:24}
+  });
+  const hd={width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15}};
+  if(navigator.mediaDevices.getSupportedConstraints?.().resizeMode){
+    try{return await get({...hd,resizeMode:{exact:'none'}});}
+    catch(e){
+      // Some virtual cameras expose only scaled modes. Never ask again on a
+      // permission failure or silently switch lenses when the target is absent.
+      if(e.name!=='OverconstrainedError'||e.constraint==='facingMode'||!current()||
+          document.visibilityState!=='visible')throw e;
+    }
+  }
+  return get(hd);
+}
 async function openVideo(kind,desired=lens,flip=false){
   const screen=kind==='screen';
   if(mode()!=='active'||camBusy||((subscription||localAsr)?!relayKey:cameraSlot?.currentDirection!=='sendonly'))return;
@@ -433,12 +454,9 @@ async function openVideo(kind,desired=lens,flip=false){
   try{
     // Keep this call synchronous with the button click for transient activation.
     const stream=screen?await navigator.mediaDevices.getDisplayMedia({
-      video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:1080},frameRate:{ideal:12,max:15}},
+      video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:subscription||localAsr?1920:1080},frameRate:{ideal:12,max:15}},
       audio:false,systemAudio:'exclude',selfBrowserSurface:'exclude',surfaceSwitching:'include'
-    }):await navigator.mediaDevices.getUserMedia({audio:false,video:{
-      facingMode:flip?{exact:desired}:{ideal:desired},width:{ideal:960,max:1280},height:{ideal:720,max:1280},
-      frameRate:{ideal:15,max:24}
-    }});
+    }):await cameraStream(desired,flip,current);
     track=stream.getVideoTracks()[0];
     for(const extra of stream.getTracks())if(extra!==track)extra.stop();
     if(!current()){retire(track);return;}
@@ -475,7 +493,7 @@ async function openVideo(kind,desired=lens,flip=false){
   }catch(e){
     if(!current()){retire(track);return;}
     pendingVideo=null;
-    if(track&&(track===camTrack||slot.sender.track===track)){
+    if(track&&(track===camTrack||slot?.sender?.track===track)){
       stopCamera('画面已停止分享，语音仍在继续');return;
     }
     retire(track);
@@ -494,34 +512,66 @@ async function openVideo(kind,desired=lens,flip=false){
 $('camera').onclick=()=>void openVideo('camera');
 $('shareScreen').onclick=()=>void openVideo('screen');
 $('flip').onclick=()=>void openVideo('camera',lens==='user'?'environment':'user',true);
-// Deep calls ask for one picture per turn. Keep screen lettering legible
-// without lifting the encrypted frame limit or capturing unrelated surfaces.
+// Sampled camera and screen calls share a 1 MiB JPEG budget. Preserve the
+// entire frame and reduce JPEG quality before reducing resolution further.
 async function pictureBlob(view,track,screen,live){
   let bitmap;
   const canvas=document.createElement('canvas');
   try{
     // Background tabs can stop painting their preview. Read the selected
     // WebRTC video track directly rather than a cached or frozen thumbnail.
-    if((screen||document.visibilityState==='hidden')&&window.ImageCapture){
-      try{bitmap=await new ImageCapture(track).grabFrame();}catch{}
-    }
+    if(screen||document.visibilityState==='hidden')bitmap=await grabStill(track);
     if(!live()||(!bitmap&&(view.readyState<2||view.paused)))return null;
     const w=bitmap?.width||view.videoWidth,h=bitmap?.height||view.videoHeight;
     if(!w||!h)return null;
-    for(const [edge,quality] of screen?[[1440,.85],[1280,.74],[1024,.66],[720,.56]]:[[720,.72]]){
+    const sampled=subscription||localAsr;
+    // Cap only the uploaded still. Leave preview, local recording and the
+    // native Live track alone. Re-evaluate the source after every switch.
+    const choice=sampled?sightEdges?.[screen?'screen':'camera']:undefined;
+    const limit=Number.isInteger(choice)&&choice>=320&&choice<=1728?choice:(screen?1728:720);
+    const attempts=sampled?[[limit,.90],[limit,.80],[1440,.74],[1080,.68],[720,.60]]:
+      screen?[[1440,.85],[1280,.74],[1024,.66],[720,.56]]:[[720,.72]];
+    // A long-edge limit alone would overspend pixels on square or 4:3 input.
+    const longEdge=Math.max(w,h);
+    const budget=sampled?Math.min(1,limit/longEdge,1300/Math.sqrt(w*h)):1;
+    const round=sampled?Math.floor:Math.round;
+    const maxBytes=sampled?1024*1024:160000;
+    let drawn=false;
+    for(const [edge,quality] of attempts){
       if(!live())return null;
-      const scale=Math.min(1,edge/Math.max(w,h));
-      canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
-      canvas.getContext('2d',{alpha:false}).drawImage(bitmap||view,0,0,canvas.width,canvas.height);
+      const scale=Math.min(budget,edge/longEdge);
+      const width=Math.max(1,round(w*scale)),height=Math.max(1,round(h*scale));
+      if(!drawn||canvas.width!==width||canvas.height!==height){
+        canvas.width=width;canvas.height=height;
+        const ctx=canvas.getContext('2d',{alpha:false});
+        if(sampled)ctx.imageSmoothingQuality='high';
+        ctx.drawImage(bitmap||view,0,0,width,height);
+        drawn=true;
+      }
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
-      if(blob&&blob.size<160000)return blob;
+      if(blob&&blob.size>=128&&blob.size<=maxBytes&&live())return blob;
     }
     return null;
   }finally{bitmap?.close();canvas.width=canvas.height=0;}
 }
+// Some drivers never settle grabFrame while a tab is hidden. Let the caller
+// fall back to a playing preview and close any bitmap that turns up late.
+async function grabStill(track){
+  if(!window.ImageCapture)return;
+  let timer,expired=false;
+  try{
+    return await Promise.race([
+      new ImageCapture(track).grabFrame().then(bitmap=>{
+        if(expired)bitmap.close();
+        else return bitmap;
+      }),
+      new Promise(resolve=>{timer=setTimeout(()=>{expired=true;resolve();},650);})
+    ]);
+  }catch{return;}finally{clearTimeout(timer);}
+}
 async function sendFrame(event,own){
   const v=$('preview'),version=camEpoch,track=camTrack,screen=videoSource==='screen';
-  const live=()=>own===serial&&mode()==='active'&&livePicture()&&version===camEpoch&&version===event.version&&track===camTrack&&
+  const live=()=>!event.signal?.aborted&&own===serial&&mode()==='active'&&livePicture()&&version===camEpoch&&version===event.version&&track===camTrack&&
     (!event.topic||topics.valid(event.topic));
   let packet=null;
   try{
@@ -535,40 +585,50 @@ async function sendFrame(event,own){
       packet={iv:to64(iv),box:to64(data)};
     }
   }catch{}
-  if(live()&&(!event.sample||packet))return post('frame',{control,ticket:event.ticket,version,packet},event.sample?20500:4500,event.signal).catch(()=>null);
+  // A failed capture for a spoken turn releases its waiter immediately.
+  if(live()&&(!event.sample||packet||event.requested))return post('frame',{control,ticket:event.ticket,version,packet},
+    event.sample?20500:4500,event.signal).catch(()=>null);
 }
 
 // Local ASR and subscription calls sample frames. The selected track stays in this
-// browser. Send one encrypted still on start and refresh on substantial change.
+// browser. Local ASR requests a fresh still when a transcript is ready.
 async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}){
   sightJob?.close();sightJob=null;
   sightHint=on?'正在看画面…':'';
   const own=serial;
   const current=()=>own===serial&&version===camEpoch&&mode()==='active'&&!!control;
-  let ready=false;
+  // A re-planned turn after switching sources can precede the /view reply.
+  let ready=false,early;
+  if(on)sightJob={hear(ticket){early={ticket};},sample(){},close(){early=null;}};
   for(let i=0;i<2&&current()&&!ready;i++){
     const r=await post('view',{control,version,on,screen},3000).catch(()=>null);
     ready=r?.accepted;
   }
   if(!current()||!on)return;
   if(!ready)return stopCamera('没能分享画面，语音仍在继续');
-  const cancel=new AbortController();
+  let cancel=new AbortController();
   const probe=document.createElement('canvas');
   probe.width=32;probe.height=18;
   const pen=probe.getContext('2d',{alpha:false,willReadFrequently:true});
-  let timer,speechTimer,last=-Infinity,prior=null,busy=null,checked=-Infinity;
+  let timer,speechTimer,lastTicket,last=-Infinity,prior=null,busy=null,checked=-Infinity;
   const active=()=>current()&&!cancel.signal.aborted&&livePicture();
-  async function fingerprint(){
+  function pixels(source){
+    if(!pen)return null;
+    try{
+      pen.drawImage(source,0,0,32,18);
+      return pen.getImageData(0,0,32,18).data;
+    }catch{return null;}
+  }
+  async function fingerprint(speech){
     const v=$('preview');
     if(!pen)return null;
     let still;
     try{
-      if((screen||document.visibilityState==='hidden')&&window.ImageCapture){
-        try{still=await new ImageCapture(camTrack).grabFrame();}catch{}
-      }
+      // Speech bypasses the change detector. Use only the cheap preview
+      // for the next idle comparison, never wait for a second track grab.
+      if(!speech&&(screen||document.visibilityState==='hidden'))still=await grabStill(camTrack);
       if(!active()||(!still&&(v.readyState<2||v.paused)))return null;
-      pen.drawImage(still||v,0,0,32,18);
-      return pen.getImageData(0,0,32,18).data;
+      return pixels(still||v);
     }catch{return null;}finally{still?.close();}
   }
   function changed(next,asked){
@@ -577,30 +637,44 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
     for(let i=0;i<next.length;i++)delta+=Math.abs(next[i]-prior[i]);
     return delta/next.length>(asked?1.2:6);
   }
-  async function refresh(asked){
+  async function refresh(asked,speech,ticket,signal){
     const interval=asked?activeMs:idleMs;
-    if(!active()||performance.now()-checked<650||performance.now()-last<interval)return;
+    if(!active()||(!speech&&performance.now()-checked<650)||(!ticket&&performance.now()-last<interval))return;
     checked=performance.now();
-    const next=await fingerprint();
-    if(!active()||!changed(next,asked))return;
-    // Any new upload already sees the latest transcript. Discard its pending
-    // speech trigger, even when a periodic or topic check got here first.
+    const next=await fingerprint(speech);
+    if(signal.aborted||!active()||(!speech&&!changed(next,asked)))return;
     clearTimeout(speechTimer);speechTimer=null;
-    last=performance.now();
-    const result=await sendFrame({ticket:newControl(),version,sample:true,signal:cancel.signal},own);
-    if(!active())return;
+    if(!ticket)last=performance.now();
+    const result=await sendFrame({ticket:ticket||newControl(),version,sample:true,requested:!!ticket,signal},own);
+    if(signal.aborted||!active())return;
     if(result?.accepted)prior=next;
     sightHint=result?.accepted?'':'这次没看清画面，稍后重试';
     note();
   }
-  function sample(asked=false){
-    return busy??=refresh(asked).finally(()=>{busy=null;});
+  function sample(asked=false,speech=false,ticket){
+    if(busy&&!ticket)return busy;
+    if(ticket&&busy){
+      cancel.abort();
+      cancel=new AbortController();
+    }
+    const {signal}=cancel;
+    return busy=refresh(asked,speech,ticket,signal).finally(()=>{
+      if(!signal.aborted)busy=null;
+    });
   }
-  // Coalesce partial words and keep one opportunity to inspect the latest
-  // picture if the question arrived during inference or the cooldown.
-  function hear(){
-    if(speechTimer||!active())return;
-    const remaining=()=>Math.ceil(Math.max(last+activeMs,checked+650)-performance.now());
+  function hear(ticket){
+    if(!active())return;
+    // Only the server's completed local transcript carries a ticket.
+    // It neither waits for nor consumes the automatic sampling interval.
+    if(ticket){
+      if(ticket===lastTicket)return;
+      lastTicket=ticket;
+      clearTimeout(speechTimer);speechTimer=null;
+      return sample(true,true,ticket);
+    }
+    // GPT-Live subscription sends partial words. Keep coalescing them.
+    if(speechTimer)return;
+    const remaining=()=>Math.ceil(last+activeMs-performance.now());
     async function check(){
       const pending=speechTimer;
       if(busy)await busy;
@@ -609,7 +683,7 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
       if(!active())return;
       const delay=remaining();
       if(delay>0){speechTimer=setTimeout(check,delay);return;}
-      await sample(true);
+      await sample(true,true);
     }
     speechTimer=setTimeout(check,Math.max(300,remaining()));
   }
@@ -627,18 +701,36 @@ async function subscriptionView(version,on,screen,{activeMs=2500,idleMs=6000}={}
     const delay=remaining>0?remaining:last!==before?100:Math.min(5000,idleMs);
     timer=setTimeout(schedule,delay);
   }
+  if(early)hear(early.ticket);
   timer=setTimeout(schedule,380);
 }
 
-function stopReply(){
+function stopReply(keepCaption=false){
+  window.AstraTiming?.cancel();
   actor?.phase('stop');
+  if(!keepCaption)pendingCaptionId='';
+  if(breeze){
+    lastBreeze=playingId;breeze.close();breeze=null;localAudio=null;
+  }
   playingId='';localPending=null;
+  if(wholeBreeze){
+    if(wholeBreeze.node)window.AstraBreeze.stop(ctx,localAudio,[wholeBreeze.node]);
+    wholeBreeze=null;localAudio=null;
+  }
   if(localAudio){
     localAudio.onended=null;
     try{localAudio.stop();localAudio.disconnect();}catch{}
     localAudio=null;
   }
   show('play',false);
+}
+// The local Japanese voice can start before its Chinese caption is ready.
+// A normal playback end keeps the ID until the caption or the next turn.
+let pendingCaptionId='';
+function localCaption(caption){
+  if(!pendingCaptionId||caption?.id!==pendingCaptionId||typeof caption.zh!=='string'||!caption.zh.trim())return;
+  pendingCaptionId='';
+  subtitles.phrase(caption.id,caption.zh);
 }
 function caller(e){
   if(converted){
@@ -664,6 +756,8 @@ async function speakLocal(m){
   if(m.topic&&!topics.valid(m.topic)){void action({action:'skipped',id:m.id});return;}
   if(m.end<acceptedEnd&&acceptedEnd>=0){void action({action:'skipped',id:m.id});return;}
   stopReply();playingId=m.id;
+  // Track a Breeze clip through resume, decode and the began acknowledgement.
+  if(m.breeze&&window.AstraBreeze)wholeBreeze={node:null};
   const valid=()=>own===serial&&playingId===m.id&&mode()==='active';
   try{
     if(!ctx)throw new Error('no audio');
@@ -679,21 +773,43 @@ async function speakLocal(m){
     if(m.topic&&!topics.valid(m.topic)){
       stopReply();voiceStatus('');void action({action:'skipped',id:m.id});return;
     }
-    const node=localAudio=ctx.createBufferSource();
-    node.buffer=decoded;node.connect(ctx.destination);recorder?.tap(node);
-    if(!reduced||actor?.visible){
-      if(!analyser){analyser=ctx.createAnalyser();analyser.fftSize=512;analyser.smoothingTimeConstant=.76;redraw();}
-      node.connect(analyser);
-    }
-    node.onended=()=>{
+    const node=ctx.createBufferSource();
+    node.buffer=decoded;
+    if(wholeBreeze){
+      localAudio=ctx.createGain();wholeBreeze.node=node;
+      node.connect(localAudio);
+    }else localAudio=node;
+    localAudio.connect(ctx.destination);recorder?.tap(localAudio);observeVoice(localAudio);
+    node.onended=async()=>{
       if(!valid())return;
-      playingId='';localAudio=null;node.disconnect();voiceStatus('');topics.finished();
+      node.disconnect();
+      if(wholeBreeze){
+        wholeBreeze.node=null;localAudio.disconnect();localAudio=null;
+      }
+      // A short local clause can finish before its start ACK crosses the tunnel.
+      if(wholeBreeze||localAsr){
+        const ack=await began;
+        if(!valid()||!ack?.accepted)return;
+        wholeBreeze=null;
+      }
+      playingId='';localAudio=null;voiceStatus('');topics.finished();
       actor?.phase('stop');
       void action({action:'played',id:m.id});
     };
-    node.start();liveCue=null;topics.speaking();subtitles.phrase(m.id,m.zh);voiceStatus('正在说话');
+    node.start();liveCue=null;topics.speaking();
+    if(localAsr&&m.captionPending&&!m.zh)pendingCaptionId=m.id;
+    else if(!localAsr||m.zh)subtitles.phrase(m.id,m.zh);
+    voiceStatus('正在说话');
+    window.AstraTiming?.scheduled(m,ctx.currentTime,decoded);
     actor?.speak(m);
-    void action({action:'began',id:m.id});
+    const began=action({action:'began',id:m.id});
+    if(wholeBreeze||localAsr){
+      const ack=await began;
+      if(valid()&&!ack?.accepted){
+        stopReply();voiceStatus('');
+        void action({action:'skipped',id:m.id});
+      }
+    }
   }catch{
     if(valid()){
       stopReply();voiceStatus('这句没能播放，请再说一次');
@@ -701,7 +817,71 @@ async function speakLocal(m){
     }
   }
 }
+// Match the worker's minimum playable prefix, including trimmed lead-ins.
+let breeze=null,wholeBreeze=null,lastBreeze='',breezeBuffer=230;
+function receiveBreeze(m,own){
+  if(!m.id||m.id===lastBreeze)return;
+  if(breeze&&playingId===m.id){
+    try{breeze.push(m);}catch{skip();}
+    return;
+  }
+  function skip(quiet=false){
+    stopReply();lastBreeze=m.id;voiceStatus(quiet?'':'这句没能播放，请再说一次');
+    void action({action:'skipped',id:m.id});
+  }
+  if(m.offset!==0){
+    // An abandoned clip must not interrupt its replacement.
+    if(!playingId)skip();
+    return;
+  }
+  stopReply();
+  if(liveLocal&&liveCue&&performance.now()<liveCue.until)m.topic=liveCue.id;
+  const current=()=>own===serial&&playingId===m.id&&mode()==='active';
+  const canStart=()=>current()&&m.end>=acceptedEnd&&(!m.topic||topics.valid(m.topic));
+  playingId=m.id;
+  if(!canStart())return skip(true);
+  let began;
+  try{
+    breeze=window.AstraBreeze({
+      ctx,decode:bytes64,targetMs:breezeBuffer,canStart,failed:skip,
+      scheduled:window.AstraTiming?.enabled?(start,buffer)=>window.AstraTiming.scheduled(m,start,buffer):null,
+      paused(blocked){
+        show('play',blocked);
+        voiceStatus(blocked?'点一下打开声音':began?'正在说话':'');
+      },
+      started(){
+        liveCue=null;topics.speaking();voiceStatus('正在说话');
+        if(localAsr&&m.captionPending&&!m.zh)pendingCaptionId=m.id;
+        else if(!localAsr||m.zh)subtitles.phrase(m.id,m.zh);
+        actor?.speak(m);
+        began=action({action:'began',id:m.id});
+        void began.then(r=>{if(current()&&!r?.accepted)skip();});
+      },
+      async finished(stats){
+        // Serialized acknowledgements matter on short clips and slow tunnels.
+        const ack=await began;
+        if(!current()||!ack?.accepted)return;
+        breezeBuffer=stats.targetMs;
+        console.debug('Breeze PCM',stats);
+        stopReply(true);voiceStatus('');topics.finished();
+        void action({action:'played',id:m.id});
+      }
+    });
+    localAudio=breeze.bus;recorder?.tap(localAudio);observeVoice(localAudio);
+    if(ctx.state!=='running')ctx.resume().catch(()=>{});
+    breeze.push(m);
+  }catch{skip();}
+}
 function handleLocal(m,own){
+  if(m.timing)window.AstraTiming?.arrived(m.timing.seq);
+  if(localAsr){
+    if(m.type==='subtitle')return localCaption(m);
+    if(m.type==='error'||m.type==='thinking')pendingCaptionId='';
+    // A later status or the next clip may overtake the subtitle in the feed.
+    if(m.subtitle&&['idle','rendering','speak','pcm'].includes(m.type))localCaption(m.subtitle);
+  }
+  if(m.type==='pcm'){topicBusy=false;receiveBreeze(m,own);return;}
+  if((breeze||wholeBreeze||localAsr&&playingId&&m.type==='error')&&m.type!=='subtitle'&&m.type!=='listening')stopReply();
   if(!m.topic)actor?.phase(m.type);
   if(m.type!=='subtitle')topicBusy=!m.topic&&['thinking','rendering','frame'].includes(m.type);
   switch(m.type){
@@ -718,9 +898,9 @@ function handleLocal(m,own){
       liveCue=null;topics.caller();
       const overlap=!!(playingId||localPending);
       stopReply();
+      if(localAsr&&m.sightTicket&&m.version===camEpoch)sightJob?.hear(m.sightTicket);
       if(typeof m.heard==='string'&&Number.isFinite(m.end)){
         if(localAsr){
-          sightJob?.hear();
           const e={type:'session.input_transcript.delta',delta:m.delta??m.heard,start_ms:Math.max(0,m.end-400),end_ms:m.end};
           if(!muted&&topics.hear(e))syncTopics();
           actor?.event(e,'deep');
@@ -767,8 +947,8 @@ async function pollLocal(own){
       const buf=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes64(r.packet.iv),additionalData:aad('reply:'+r.seq)},
         relayKey,bytes64(r.packet.box));
       if(own!==serial||mode()!=='active')return;
-      rx=r.seq;failures=0;failedAt=0;
       handleLocal(JSON.parse(new TextDecoder().decode(buf)),own);
+      rx=r.seq;failures=0;failedAt=0;
     }catch(e){
       if(own!==serial||mode()!=='active')return;
       if(e.status===403||e.status===410)return finish('通话已结束');
@@ -903,6 +1083,7 @@ function notifyStop(){
   fetch('/api/end',{method:'POST',headers:{'Content-Type':'application/json'},body,keepalive:true}).catch(()=>{});
 }
 function release(){
+  window.AstraTiming?.finish();
   leaveFullscreen();
   pendingRecording='off';
   const recording=recorder?.end();
@@ -913,6 +1094,7 @@ function release(){
   vcLoading=null;vcPub='';nativeTrack=null;nativeLevel=0;releaseLevel();
   if(vcStream){vcStream.close();vcStream=null;localAudio=null;}
   joinWithVideo=false;stopCamera('',true);cameraSlot=null;stopReply();relayKey=null;rx=0;lastHeard=acceptedEnd=-1;phaseHint='';
+  lastBreeze='';breezeBuffer=230;
   clearTimeout(timeout);clearTimeout(beatTimer);cancelAnimationFrame(raf);
   localStream?.getTracks().forEach(t=>t.stop());localStream=null;
   if(events)events.onmessage=events.onclose=null;
@@ -1088,8 +1270,9 @@ async function connectConverter(own,keys,result){
   const relay=vcStream=window.AstraVoiceStream({ctx,key,control,desktop,
     onSource:(original,busy)=>{if(own===serial&&relay===vcStream)updateOutput(original,busy);},
     subtitle:(text,id,revision)=>{if(own===serial&&relay===vcStream)subtitles.phrase(id,text,revision);},
-    activity:talking=>{
+    activity:(talking,start)=>{
       if(own!==serial||relay!==vcStream)return;
+      if(talking)window.AstraTiming?.converted(start);
       playingId=talking?'vc':'';
       if(talking){liveCue=null;topics.speaking();}else topics.finished();
       voiceStatus(talking?'正在说话':'');
@@ -1142,6 +1325,7 @@ async function startConversion(){
 }
 function activateCall(){
   if(mode()!=='dialing')return;
+  if($('callTiming').checked)window.AstraTiming?.begin(ctx,localAsr,localStream,speaker);
   micBridge?.enable(!muted);
   clearTimeout(timeout);
   started=beat=Date.now();
@@ -1168,6 +1352,12 @@ function onEvent({data}){
     e={type:input?'session.input_transcript.delta':'session.output_transcript.delta',
       start_ms:Math.max(0,end-55),end_ms:end,event_id:'sub_'+(++transcriptSeq),delta};
     if(input&&delta.trim())sightJob?.hear();
+  }
+  // Measure receipt here, before rendering captions or waiting for local TTS.
+  // Provider media timestamps are not on the browser's performance clock.
+  if(window.AstraTiming?.enabled&&typeof e.delta==='string'&&/[\p{L}\p{N}]/u.test(e.delta)){
+    if(e.type==='session.input_transcript.delta'&&!muted)window.AstraTiming.transcript();
+    if(e.type==='session.output_transcript.delta'&&(!hybrid||liveLocal))window.AstraTiming.reply();
   }
   if(actor&&mode()==='active')actor.event(e,hybrid&&!converted?(liveLocal?'tts':'deep'):'native');
   if(e.type==='error')rejectLivePrompt(events,e);
@@ -1218,7 +1408,7 @@ async function attachMicrophone(own,stream){
     if(own!==serial)return;
     if(reason==='asr'||reason==='audio')return finish('本地识别中断','请在电脑上检查识别组件后再拨打。');
     if(valid())voiceStatus('语音片段没能送达，请再说一次');
-  },asrPauseMs);
+  },asrPauseMs,$('callTiming').checked?window.AstraTiming?.boundary:undefined);
   if(own!==serial)bridge.close();else micBridge=bridge;
 }
 async function dial(fromWake=false){
@@ -1310,6 +1500,12 @@ async function dial(fromWake=false){
     statusLine('正在接通…');
     control=newControl();
     const request={sdp,token,control,mode:selection,pub,remember:$('remember').checked};
+    if(localAsr&&window.AstraTiming&&$('callTiming').checked)request.callTiming=true;
+    if(hybrid&&!converted&&typeof window.AstraBreeze==='function'){
+      request.pcmPlayback=true;
+      // Running older backends can serve this page before the next restart.
+      if(selection==='zh')request.breezeStreaming=true;
+    }
     if(localAsr)request.localAsr=true;
     if(actor?.visible)request.avatarMode=reduced?'reduced':'full';
     if(actor?.metered)request.reactions=true;
@@ -1453,8 +1649,13 @@ async function init(){
     const result=await post('check',{token});
     subscription=result.subscription===true;
     localAsr=result.localAsr===true;
+    if(window.AstraTiming){
+      $('callTiming').checked=result.callTiming===true;
+      show('timingPreference',true);
+    }
     asrPauseMs=localAsr?result.asrPauseMs:undefined;
     sightTiming=subscription||localAsr?result.sightTiming:undefined;
+    sightEdges=subscription||localAsr?result.sightEdges:undefined;
     labelCompanion(result.companionName);
     if(result.chineseScript)subtitles.setChinese(result.chineseScript);
     expiry=Date.now()+result.remaining;

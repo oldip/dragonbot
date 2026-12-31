@@ -4,11 +4,15 @@ import {speechGate} from './live-interruption.mjs';
 import {sessionBudget,topicPolicy} from './call-options.mjs';
 import {maxPcm} from './local-asr.mjs';
 import {networkFailure} from '../subscription/network.mjs';
+import {measureVoiceRequests} from '../chat/provider.mjs';
 import {setTimeout as wait} from 'node:timers/promises';
 const {subtle}=webcrypto;
 const enc=new TextEncoder();
 const curve={name:'ECDH',namedCurve:'P-256'};
 const algorithm={name:'AES-GCM',length:256};
+const sightImageBytes=1024*1024;
+// Base64 includes the AES-GCM authentication tag but not the JSON envelope.
+export const sightPacketChars=4*Math.ceil((sightImageBytes+16)/3);
 const id=()=>randomBytes(12).toString('hex');
 const faceTone=tone=>['quiet','warm','tease','bright','soft'].includes(tone)?{tone}:{};
 const validText=(s,max)=>typeof s==='string'&&s.trim().length>0&&s.length<=max&&
@@ -53,11 +57,14 @@ export async function exchange(peer){
       return pcm.length>=3200&&pcm.length<=maxPcm&&pcm.length%2===0?pcm:null;
     },
     async openImage(packet,tag){
-      if(typeof packet?.iv!=='string'||packet.iv.length!==16||typeof packet.box!=='string'||packet.box.length>220000)return null;
+      const sampled=tag.startsWith('sight:');
+      if(typeof packet?.iv!=='string'||packet.iv.length!==16||typeof packet.box!=='string'||
+         packet.box.length>(sampled?sightPacketChars:220000))return null;
       const iv=Buffer.from(packet.iv,'base64');
       if(iv.length!==12)return null;
       const buf=Buffer.from(await subtle.decrypt({name:'AES-GCM',iv,additionalData:enc.encode(tag)},aes,Buffer.from(packet.box,'base64')));
-      if(buf.length<128||buf.length>160000||buf[0]!==255||buf[1]!==216||buf[2]!==255||buf.at(-2)!==255||buf.at(-1)!==217)return null;
+      if(buf.length<128||buf.length>(sampled?sightImageBytes:160000)||buf[0]!==255||buf[1]!==216||
+         buf[2]!==255||buf.at(-2)!==255||buf.at(-1)!==217)return null;
       return buf.toString('base64');
     }
   };
@@ -67,20 +74,51 @@ export async function exchange(peer){
 // the client confirms playback, a newer utterance supersedes it, or the call ends.
 export function voiceFeed(waitMs=9500){
   const listeners=new Set();
-  let seq=0,value={type:'waiting'},ended=false;
+  let seq=0,value={type:'waiting'},ended=false,base=0,caption;
   function publish(next){
     if(ended)return;
-    value=next;seq++;
+    // A late translation takes one cursor position without replacing the
+    // current PCM clip. An earlier HTTP read may still be in flight.
+    if(next.type==='subtitle'&&value.type==='pcm'&&next.id===value.header.id){
+      if(caption)return;
+      caption={seq:++seq,value:next};
+    }else{
+      if(next!==value){base=seq;caption=null;}
+      // Prefetched chunks only acquire versions once playback reaches them.
+      if(next.type==='pcm')seq=base+next.chunks.length+Number(!!next.duration)+Number(!!caption);
+      else seq++;
+      value=next;
+    }
     for(const wake of [...listeners])wake();
   }
+  function snapshot(after){
+    if(ended||after>=seq)return null;
+    if(value.type!=='pcm')return {seq,value};
+    // Keep the bounded clip until ACK, even after a successful HTTP write.
+    // Retries use the same cursor. Freeze this prefix before async sealing.
+    const clip=value,current=()=>value===clip;
+    if(caption&&after===caption.seq-1)return {...caption,current};
+    // Translate the cursor back to a sample chunk index. A batch must not
+    // jump over the caption, even when synthesis has already finished.
+    const passed=Number(!!caption&&after>=caption.seq);
+    const limit=caption&&!passed?caption.seq-base-1:Infinity;
+    const offset=Math.max(0,after-base-passed);
+    let to=offset,size=0;
+    while(to<limit&&to<clip.chunks.length&&size+clip.chunks[to].length<=128000){
+      size+=clip.chunks[to++].length;
+    }
+    const done=!!clip.duration&&to===clip.chunks.length&&to<limit;
+    return {seq:base+to+Number(done)+passed,current,
+      value:{type:'pcm',...(offset?{id:clip.header.id}:clip.header),offset,chunks:clip.chunks.slice(offset,to),done}};
+  }
   function poll(after,cancel){
-    if(ended||after!==seq)return Promise.resolve(ended?null:{seq,value});
+    if(ended||after!==seq)return Promise.resolve(snapshot(after));
     if(listeners.size>=3)throw new Error('too many reads');
     return new Promise(resolve=>{
       const finish=()=>{
         clearTimeout(timeout);listeners.delete(finish);
         cancel?.removeEventListener('abort',finish);
-        resolve(ended||after===seq?null:{seq,value});
+        resolve(snapshot(after));
       };
       const timeout=setTimeout(finish,waitMs);
       listeners.add(finish);cancel?.addEventListener('abort',finish,{once:true});
@@ -88,10 +126,24 @@ export function voiceFeed(waitMs=9500){
     });
   }
   function close(){
-    ended=true;value=null;
+    ended=true;value=null;caption=null;
     for(const wake of [...listeners])wake();
   }
   return {publish,poll,close,get type(){return value?.type;},get version(){return seq;}};
+}
+
+// The worker validates the bounded 24 kHz mono stream. A single clip owns
+// both the unacknowledged prefix and any chunks rendered ahead of playback.
+export async function streamPcm(voice,line,tone,signal,header,update){
+  const clip={type:'pcm',header,chunks:[]};
+  const {duration}=await voice.stream(line,tone,signal,chunk=>{
+    if(signal.aborted)return;
+    clip.chunks.push(chunk);
+    update(clip);
+  });
+  if(signal.aborted)return;
+  clip.duration=duration;
+  update(clip);
 }
 
 // Live often emits ASCII punctuation even between Chinese words. Match the
@@ -104,10 +156,30 @@ export function mandarinLine(text){
     .replace(/(\p{Script=Han})[ \u3000]+(?=\p{Script=Han})/gu,'$1');
 }
 
-export function conversation({voice,delegate,signal,language='ja',remember=false,fullContext=false,settleMs=620,frameMs=2400,waitMs=9500,now=Date.now,
+// Both Live transcripts and structured phone replies can start a complete
+// clause before the model finishes. Keep short pickups and digit groups intact.
+export function phraseBoundary(text,chinese){
+  const end=/[。！？!?]|[.](?=\s|$)/u.exec(text);
+  if(end)return end.index+1;
+  if(!chinese){
+    const cut=text.length>=22?text.lastIndexOf('、'):-1;
+    return cut>=13?cut+1:0;
+  }
+  let letters=0;
+  for(let i=0;i<text.length;i++){
+    if(/[\p{Script=Han}a-zA-Z]/u.test(text[i]))letters++;
+    if(letters>=6&&/[，,；;]/.test(text[i])&&!/\d/.test(text[i-1]))return i+1;
+  }
+  return 0;
+}
+
+export function conversation({voice,delegate,signal,language='ja',streaming=false,modelStreaming=false,remember=false,fullContext=false,settleMs=620,frameMs=2400,waitMs=9500,now=Date.now,
   duration,topics=topicPolicy({},duration),topicContext,sight,faces,resetThread}){
   if(!['ja','zh'].includes(language))throw new Error('unsupported language');
   const chinese=language==='zh';
+  // Only local ASR delegates text incrementally. Streaming audio from a
+  // capable voice is independent of when the text becomes available.
+  const earlySpeech=!!sight&&modelStreaming===true;
   const history=[],seen=new Set(),feed=voiceFeed(waitMs),gate=speechGate(language);
   // Keep the cacheable transcript separate from the pairs eligible for
   // post-call memory. A played aside has no caller turn of its own.
@@ -116,10 +188,31 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
     return timeline?{history:history.slice(),callContext:topicContext,callTimeline:timeline.slice()}:
       {history:history.slice(-6)};
   }
-  const {publish,poll}=feed;
+  const {publish}=feed;
+  // Do not replace an unacknowledged audio packet with a subtitle. After
+  // playback starts the caption can arrive either during or after the clip.
+  let lateCaption;
+  function sendCaption(part){
+    const header=part.pcm?.header??part.packet;
+    if(!part.started||!header?.captionPending||!part.zh||lateCaption?.id===part.id)return;
+    const {id,zh}=part;
+    publish({type:'subtitle',id,zh});
+    lateCaption={seq:feed.version,id,zh};
+  }
+  async function poll(after,cancel){
+    const snap=await feed.poll(after,cancel);
+    // Polling coalesces updates. If the tail or idle replaced a caption
+    // before the browser received it, carry it on the next packet instead.
+    if(snap&&lateCaption&&after<lateCaption.seq&&lateCaption.seq<snap.seq){
+      const {id,zh}=lateCaption;
+      return {...snap,value:{...snap.value,subtitle:{id,zh}}};
+    }
+    return snap;
+  }
   let begun=false,ended=false;
   let timer,turn,revision=0,fragments=[],utterance=0,committedEnd=-1,latestEnd=-1;
   let camera=0,screen=false,highest=0,frameJob,capture,staged,received=0,windowAt=Date.now(),turns=0;
+  let sightTicket;
   // Only the phone can offer a quiet moment. Never pair an unsolicited line
   // with a fabricated user turn or reuse its camera frame for a real question.
   let topic=null,unanswered='',previousTopic='',quietUntil=0,nextTopic=0,checks=0;
@@ -135,6 +228,7 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
   }
   function discard(continuation=false){
     revision++;turn?.abort();turn=null;
+    lateCaption=null;
     clearTimeout(topic?.timer);topic=null;
     clearTimeout(timer);
     if(!continuation)clearFrame();
@@ -188,16 +282,21 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
     // Local recognition sends whole phrases. A pause may cancel an answer
     // without committing the question. Keep its caption until shift().
     if(sight&&!fragments.length)utterance++;
-    fragments.push({at:e.start_ms,text:e.delta.slice(0,1500)});fragments=fragments.slice(-240);
+    fragments.push({at:e.start_ms,text:e.delta.slice(0,1500),measure:sight?e.measure:null});fragments=fragments.slice(-240);
     sight?.speech('user',e.delta);
     const recent=words();
     if(capture&&(!validText(recent,1300)||recent.startsWith('/')))clearFrame();
-    if(sight)publish({type:'listening',utterance,heard:recent.slice(-1300).toWellFormed(),delta:e.delta,end:latestEnd});
+    if(sight)listenForView({utterance,heard:recent.slice(-1300).toWellFormed(),delta:e.delta,end:latestEnd});
     else if(feed.type!=='listening'&&!frameJob)publish({type:'listening',heard:recent.slice(-110),end:latestEnd});
     if(begun)plan();
   }
   function words(){
     return fragments.slice().sort((a,b)=>a.at-b.at).map(p=>p.text).join('').trim();
+  }
+  function listenForView(transcript={}){
+    const text=words();
+    sightTicket=camera&&validText(text,1300)&&!text.startsWith('/')?sight?.ask():undefined;
+    publish({type:'listening',...transcript,...(sightTicket?{sightTicket,version:camera}:{})});
   }
   function plan(){
     clearTimeout(timer);
@@ -223,17 +322,20 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
     });
     return snap.promise;
   }
-  // Subscription vision already owns snapshot cadence, image encryption and
-  // source invalidation. A local answer only gets the description, never a
-  // second screenshot. Allow the browser to react to a newly confirmed phrase.
+  // A server-issued ticket joins this particular transcript to the next
+  // capture, even when the browser is still in cooldown or uploading it.
   async function visual(job,asked){
     if(!camera)return {frame:null};
     if(!sight)return {frame:await requestFrame()};
     const version=camera;
-    if(asked)await wait(380,undefined,{signal:job.signal});
+    if(asked){
+      const description=await sight.forTurn(sightTicket,job.signal);
+      if(camera!==version||job.signal.aborted||!sight.visible)return {};
+      return {subscriptionView:description};
+    }
     for(let i=0;i<48&&sight.pending&&camera===version;i++)await wait(100,undefined,{signal:job.signal});
     if(camera!==version||!sight.visible||sight.version!==version)return {};
-    return {subscriptionView:sight.pending?'':sight.scene};
+    return {subscriptionView:sight.pending?'':sight.latest()};
   }
   function shift(){
     clearFrame();
@@ -309,30 +411,131 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
     if(++received>14||++turns>maxTurns){failTurn('pace');return;}
     let stage='thinking';
     try{
+      const measure=fragments.at(-1)?.measure;
+      const stats=measure?{seq:measure.seq,asrMs:measure.asrMs}:null;
       const safe=validText(question,1300)&&!question.startsWith('/');
       if(safe)faces?.decide('input',question,'',job.signal);
+      const waitView=stats&&safe&&camera?performance.now():null;
       const view=safe&&camera?await visual(job,true):{frame:null};
       if(!alive())return;
+      if(waitView!==null)stats.viewMs=performance.now()-waitView;
       publish({type:stage});
-      const result=safe?await delegate({question,...turnContext(),hybrid:true,language,signal:job.signal,...view,screen:!!(view.frame||view.subscriptionView)&&screen,
-        ...(!timeline&&unanswered?{opener:unanswered}:{}),alive}):{ja:'その話は、ここだけの秘密にしておこう。',out:'这件事，就当作我们之间的秘密吧。',tone:'soft'};
+      // Only one early cut per answer. The next clip may render in parallel
+      // with playback, but cannot replace the first packet until its ACK.
+      let head,rendering,tail;
+      function offer(part){
+        if(!alive()||!part.packet||part===tail&&!head.played)return;
+        staged=part;
+        publish(part.packet);
+        if(part.pcm?.duration)timer=setTimeout(()=>control({action:'skipped',id:part.id}),part.pcm.duration+18000);
+      }
+      async function render(part){
+        if(!alive())return;
+        const {line,tone}=part;
+        const first=part!==tail;
+        const header={id:part.id,end:latestEnd,zh:part.zh,...faceTone(tone),...(!first?{aux:false}:{})};
+        const synthesis=performance.now();
+        function update(packet){
+          if(!alive())return;
+          if(stats&&first&&!header.timing){
+            const at=performance.now();
+            header.timing={...stats,ttsMs:at-synthesis,hostMs:at-measure.at};
+          }
+          if(part===head&&!chinese&&!part.packet){
+            // The translation may have finished during synthesis.
+            header.zh=part.zh;
+            if(!part.zh)header.captionPending=true;
+          }
+          if(streaming)part.pcm=packet;
+          part.packet=streaming?packet:{type:'speak',...header,...packet};
+          offer(part);
+        }
+        if(streaming)await streamPcm(voice,line,tone,job.signal,header,update);
+        else update(await voice.speak(line,tone,job.signal));
+      }
+      function firstPart(line,zh,tone){
+        const part={id:id(),line,zh,tone,started:false};
+        faces?.decide('output',line,part.id,job.signal);
+        publish({type:'rendering'});
+        return part;
+      }
+      function onSpeechText({text,tone,complete=false}){
+        if(!alive()||head||!validText(text,110)||!faceTone(tone).tone)return false;
+        const partial=chinese?mandarinLine(text):text.trim();
+        // Even without punctuation, closing the Japanese field is a safe
+        // boundary. The model still has the Chinese subtitle left to write.
+        const finished=!chinese&&complete;
+        const cut=finished?partial.length:phraseBoundary(partial,chinese);
+        // A period at a packet boundary can still turn into a decimal.
+        if(!cut||!finished&&cut===partial.length&&partial.endsWith('.'))return false;
+        const line=partial.slice(0,cut).trim();
+        if(!finished&&(line.match(/[\p{L}\p{N}]/gu)?.length??0)<3||
+          !chinese&&!/[ぁ-んァ-ヿ]/u.test(line))return false;
+        head=firstPart(line,chinese?line:'',tone);
+        head.advance=()=>{
+          head.played=true;
+          if(tail?.packet)offer(tail);
+          else publish({type:'rendering'});
+        };
+        rendering=Promise.resolve().then(()=>render(head)).catch(error=>{
+          if(alive())failTurn(speechIssue(error));
+        });
+        return true;
+      }
+      const answer=()=>delegate({question,...turnContext(),hybrid:true,language,signal:job.signal,...view,screen:!!(view.frame||view.subscriptionView)&&screen,
+        ...(earlySpeech?{onSpeechText}:{}),...(!timeline&&unanswered?{opener:unanswered}:{}),alive});
+      const result=safe?await (stats?measureVoiceRequests(stats,answer):answer()):
+        {ja:'その話は、ここだけの秘密にしておこう。',out:'这件事，就当作我们之间的秘密吧。',tone:'soft'};
       if(!alive())return;
       const line=chinese?result?.out:result?.ja;
       if(!validText(line,110)||!(chinese?/[\p{L}\p{N}]/u:/[ぁ-んァ-ヿ]/u).test(line)||
-         !validText(result?.out,240)){failTurn('reply-format');return;}
+         !validText(result?.out,240)||result.searchQuery){failTurn('reply-format');return;}
       const spoken=chinese?mandarinLine(line):line.trim();
-      const clip=id();
-      faces?.decide('output',spoken,clip,job.signal);
-      stage='voice';publish({type:'rendering'});
-      const sound=await voice.speak(spoken,result.tone,job.signal);
-      if(!alive())return;
       const zh=chinese?spoken:result.out.trim();
-      staged={id:clip,line:spoken,pair:safe?{user:question,assistant:zh}:null,started:false};
-      publish({type:'speak',id:staged.id,end:latestEnd,zh,...sound,...faceTone(result.tone)});
+      const pair=safe?{user:question,assistant:zh}:null;
+      stage='voice';
+      if(!head){
+        const single=firstPart(spoken,zh,result.tone);
+        single.pair=pair;
+        await render(single);
+        return;
+      }
+      if(!spoken.startsWith(head.line)||head.tone!==result.tone){
+        failTurn('reply-format');return;
+      }
+      if(!chinese){
+        head.zh=zh;
+        sendCaption(head);
+      }
+      const rest=spoken.slice(head.line.length).trim();
+      if(!/[\p{L}\p{N}]/u.test(rest)){
+        head.advance=null;
+        head.pair=pair;
+        head.whole=spoken;
+        if(head.played)finishReply(pair,spoken);
+        return;
+      }
+      // One translation belongs to the first clip, even if it arrived late.
+      tail={id:id(),line:rest,zh:chinese?rest:'',tone:result.tone,pair,whole:spoken,started:false};
+      await rendering;
+      if(alive())await render(tail);
     }catch(error){
       if(!alive())return;
       failTurn(stage==='voice'?speechIssue(error):replyIssue(error));
     }
+  }
+  function finishReply(pair,line){
+    if(pair)unanswered='';
+    if(pair&&validTurn(pair)){
+      history.push(pair);
+      timeline?.push(pair);
+      if(!timeline&&!remember&&history.length>6)history.shift();
+    }
+    if(line)sight?.speech('assistant',line);
+    staged=null;turn=null;
+    const follow=gate.atBoundary();
+    if(follow)acceptSpeech(follow);
+    else publish({type:'idle'});
   }
   function control(d){
     if(ended)return false;
@@ -347,10 +550,12 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
       dropTopic();resetQuiet();
       clearFrame();highest=d.version;camera=d.on?highest:0;screen=d.on&&d.screen===true;
       const inflight=!!turn&&!staged&&fragments.length>0;
-      if(inflight){discard();publish({type:'listening'});plan();}
+      if(inflight||sight&&!staged&&fragments.length&&begun){
+        discard();listenForView();plan();
+      }
       // A new capture version is a different visual source, even when
       // the first frame happens to have the same description.
-      resetThread?.();
+      resetThread?.({finishTurn:!!(turn&&(!fragments.length||staged?.advance))});
       return true;
     }
     if(!staged||d.id!==staged.id)return false;
@@ -361,11 +566,25 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
         topic.timer=setTimeout(dropTopic,30000);
       }
       if(!staged.greeting)shift();
-      staged.started=true;return true;
+      staged.started=true;
+      sendCaption(staged);
+      return true;
     }
     if(d.action==='played'||d.action==='skipped'){
+      if(staged.pcm){
+        if(d.action==='played'&&(!staged.started||!staged.pcm.duration))return false;
+        clearTimeout(timer);
+      }
       faces?.cancel('output');
       resetQuiet();
+      if(d.action==='skipped'||sight&&!staged.started)turn?.abort();
+      if(staged.advance&&staged.started&&d.action==='played'){
+        const first=staged;
+        staged=null;
+        gate.rememberVoice(first.line);
+        first.advance();
+        return true;
+      }
       if(topic){
         if(staged.started&&d.action==='played'){
           previousTopic=unanswered=staged.zh;
@@ -379,19 +598,11 @@ export function conversation({voice,delegate,signal,language='ja',remember=false
           nextTopic=Math.max(nextTopic,now()+topics.cooldownMs);
         }
         clearTimeout(topic.timer);topic=null;
-      }else if(d.action==='played'&&staged.pair)unanswered='';
-      if(d.action==='played'&&(!sight||staged.started)&&staged.pair&&validTurn(staged.pair)){
-        history.push(staged.pair);
-        timeline?.push(staged.pair);
-        if(!timeline&&!remember&&history.length>6)history.shift();
       }
       if(!staged.greeting)shift();
       if(d.action==='played')gate.rememberVoice(staged.line);
-      if(sight&&staged.started&&d.action==='played'&&!staged.greeting)sight.speech('assistant',staged.line);
-      staged=null;turn=null;
-      const follow=gate.atBoundary();
-      if(follow)acceptSpeech(follow);
-      else publish({type:'idle'});
+      const played=d.action==='played'&&(!sight||staged.started);
+      finishReply(played?staged.pair:null,played&&!staged.greeting?(staged.whole??staged.line):'');
       return true;
     }
     return false;

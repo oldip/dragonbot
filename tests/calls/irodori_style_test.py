@@ -1,4 +1,7 @@
 """Offline delivery checks. No model, audio hardware or third-party packages."""
+import io
+import json
+import os
 import runpy
 import sys
 import tempfile
@@ -11,6 +14,55 @@ entry = root / 'voice' / 'live-irodori.py'
 with patch.object(sys, 'argv', [str(entry), str(root)]):
     worker = runpy.run_path(str(entry))
 delivery, style = worker['delivery'], worker['style']
+read_voice_style, speech_inputs = worker['read_voice_style'], worker['speech_inputs']
+
+
+class VoiceStyleTest(unittest.TestCase):
+    def custom(self, **fields):
+        intro = json.dumps({'style': fields}, ensure_ascii=False).encode('utf-8') + b'\n'
+        stream = io.BytesIO(intro + b'{"id":1}\n')
+        with patch.dict(os.environ, ASTRA_VOICE_STYLE='1'):
+            config = read_voice_style(stream)
+        self.assertEqual(stream.read(), b'{"id":1}\n')
+        return config
+
+    def test_no_config_preserves_old_worker_and_greeting(self):
+        stream = io.BytesIO(b'{"id":1}\n')
+        with patch.dict(os.environ, ASTRA_VOICE_STYLE=''):
+            self.assertIsNone(read_voice_style(stream))
+        self.assertEqual(stream.tell(), 0)
+        self.assertEqual(speech_inputs('iro', 'おやすみ！', 'tease', None),
+                         ('<soft>[tender, breathy]おやすみ。</soft>', style['warm'][1]))
+        line, caption = speech_inputs('old', '聞いて！昨日うちの近くのパン屋さんでおいしいパンを買ったよ。', 'bright', None)
+        self.assertIn('[soft inhalation]', line)
+        self.assertEqual(caption, style['bright'][1])
+
+    def test_reference_only_never_tags_or_rewrites_text(self):
+        custom = self.custom(prompt='', dynamic=False, tones={k: '' for k in style})
+        for text in ('もしもし。……ふふ、待ってたよ。', 'おやすみ！今日はもう寝ようね。明日また会えるといいね！'):
+            for tone in [*style, None]:
+                self.assertEqual(speech_inputs('iro', text, tone, custom), (text, None))
+
+    def test_style_caption_stays_out_of_spoken_text(self):
+        text = '待ってたよ。'
+        tones = {'warm': '  はずむように ', 'bright': '  '}
+        fixed = self.custom(prompt=' ゆっくり ', dynamic=False, tones=tones)
+        self.assertEqual(speech_inputs('other', text, 'warm', fixed), (text, 'ゆっくり'))
+        dynamic = self.custom(prompt=' ゆっくり ', dynamic=True, tones=tones)
+        self.assertEqual(speech_inputs('other', text, 'warm', dynamic), (text, 'はずむように'))
+        for tone in ('bright', 'quiet', 'unknown', None, []):
+            self.assertEqual(speech_inputs('other', text, tone, dynamic), (text, 'ゆっくり'))
+        sparse = self.custom(dynamic=True, tones=tones)
+        self.assertEqual(speech_inputs('other', text, 'soft', sparse), (text, None))
+
+    def test_invalid_setup_cannot_silently_restore_legacy_style(self):
+        for invalid in ({'prompt': 4}, {'dynamic': 'false'}, {'tones': {'other': 'x'}},
+                        {'tones': {'tease': None}}, {'prompt': 'あ' * 241}):
+            with self.assertRaises(ValueError):
+                self.custom(**invalid)
+        for data in (b'', b'{"style":{}}', b'{"id":1}\n', b' ' * 32768 + b'{"style":{}}\n'):
+            with patch.dict(os.environ, ASTRA_VOICE_STYLE='1'), self.assertRaises(ValueError):
+                read_voice_style(io.BytesIO(data))
 
 
 class DeliveryTest(unittest.TestCase):

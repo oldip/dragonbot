@@ -37,7 +37,7 @@ test('OpenAI checkpoints resume at the same transcript boundaries and never incl
     await ask('fixture',[...prior,...lines.slice(0,length)],'要涂什么颜色？',{
       beforeCall:prior.length,language:'zh',summary:'上次画船',time:'时间'+length,
       notes:[{text:'动态记忆'+length}],web:{plan:true},
-      ...(length%2?{screen:true,subscriptionView:'共享画面'+length}:{})});
+      ...(length%2?{screen:true,subscriptionView:'当前画面（约1秒前拍摄）：共享画面'+length+'\n此前画面（约6秒前，仅作回忆）：一只纸船。'}:{})});
     const [system,bg,last]=requests.at(-1);
     assert.deepEqual(system,requests[0][0]);
     assert.equal(last.content,'要涂什么颜色？');
@@ -49,12 +49,14 @@ test('OpenAI checkpoints resume at the same transcript boundaries and never incl
     for(const [i,c] of chunks.entries()){
       raw+=c.text;
       if(!c.prompt_cache_breakpoint)continue;
-      assert.doesNotMatch(raw,/时间|动态记忆|共享画面/);
+      assert.doesNotMatch(raw,/时间|动态记忆|共享画面|一只纸船/);
       if(prefixes.has(i))assert.equal(raw,prefixes.get(i));
       prefixes.set(i,raw);
     }
     const data=JSON.parse(raw.slice(raw.indexOf('{')));
     assert.equal(data.本机时间,'时间'+length);
+    if(length%2)assert.match(data.画面记录,/当前画面.*共享画面.*\n此前画面.*一只纸船/);
+    else assert.equal(data.画面记录,undefined);
     assert.equal(data.允许搜索,length%2===0);
     assert.deepEqual(data.通话前的近期对话,[['对方',prior[0].content],['我',prior[1].content]]);
     assert.deepEqual(data.本次通话,lines.slice(0,length).map(m=>[m.role==='user'?'对方':'我',m.content]));

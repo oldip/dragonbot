@@ -75,7 +75,56 @@ def encode(samples, sr, np, sf, wave_only=False):
     return dict(sound=base64.b64encode(buf).decode('ascii'), fmt=fmt, duration=round(1000 * len(samples) / sr))
 
 
-def run_worker(start, greeting):
+def _requests(pipe, streaming):
+    """One stdin reader. Keep GPU work on the thread that initialized the model."""
+    import json
+
+    def jobs():
+        for line in pipe:
+            if len(line) > 2500:
+                return
+            job = json.loads(line)
+            if job.get('stop'):
+                return
+            yield job
+
+    source = jobs()
+    for first in source:
+        if streaming and first.get('stream'):
+            break
+        yield first, None
+    else:
+        return
+
+    # A borrowed worker can return to whole clips after a streaming call.
+    # Node sends the next job only after the prior terminal response.
+    from queue import Queue
+    from threading import Event, Thread
+    pending = Queue(maxsize=1)
+
+    def read():
+        active = None
+        try:
+            from itertools import chain
+            for job in chain((first,), source):
+                if 'cancel' in job:
+                    if active and job['cancel'] == active[0]:
+                        active[1].set()
+                    continue
+                cancel = Event() if job.get('stream') else None
+                active = (job['id'], cancel) if cancel else None
+                pending.put((job, cancel))
+        finally:
+            if active:
+                active[1].set()
+            pending.put(None)
+
+    Thread(target=read, daemon=True).start()
+    while (item := pending.get()) is not None:
+        yield item
+
+
+def run_worker(start, greeting, *, streaming=False, tones=False):
     """Serve a fixed WAV greeting and local utterances on the private pipe."""
     import contextlib, json, sys, time
     pipe = sys.stdout.buffer
@@ -90,20 +139,29 @@ def run_worker(start, greeting):
             started = time.monotonic()
             synth = start()
             audio = synth(greeting, wave_only=os.environ.get('ASTRA_WAVE_GREETING') == '1')
+            if streaming:
+                audio['streaming'] = True
             send('ready', **audio, ms=round((time.monotonic() - started) * 1000))
-            for line in sys.stdin.buffer:
-                if len(line) > 2500:
-                    break
+            for job, cancel in _requests(sys.stdin.buffer, streaming):
                 try:
-                    job = json.loads(line)
-                    if job.get('stop'):
-                        return
+                    # Delivery belongs to one utterance, including on a worker
+                    # borrowed from QQ. The fixed greeting has no prior tone.
+                    delivery = {'tone': job.get('tone')} if tones else {}
+                    if cancel is not None:
+                        def emit(index, pcm):
+                            send('pcm', id=job['id'], index=index, pcm=pcm)
+                        samples = synth(job.get('text'), emit=emit, cancelled=cancel.is_set, **delivery)
+                        if cancel.is_set():
+                            send('cancelled', id=job['id'])
+                        else:
+                            send('done', id=job['id'], samples=samples)
+                        continue
                     started = time.monotonic()
-                    audio = synth(job.get('text'))
+                    audio = synth(job.get('text'), **delivery)
                     send('reply', id=job['id'], **audio, ms=round((time.monotonic() - started) * 1000))
                 except Exception as exc:
                     # Reject this utterance without losing the warmed model.
-                    send('error', kind=type(exc).__name__)
+                    send('error', id=job.get('id'), kind=type(exc).__name__)
         except Exception as exc:
             send('fatal', kind=type(exc).__name__)
             sys.exit(1)

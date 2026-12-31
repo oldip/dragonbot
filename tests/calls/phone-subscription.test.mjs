@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {installCompanion} from '../../src/companion.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {answer,phoneAnswer} from '../../src/chat/model.mjs';
-import {forCall} from '../../src/chat/provider.mjs';
+import {forCall,subscriptionProvider} from '../../src/chat/provider.mjs';
 import {initial} from '../../src/memory/memory.mjs';
 import {CodexSession} from '../../src/subscription/codex.mjs';
 import {createPhoneSession} from '../../src/subscription/text.mjs';
@@ -11,7 +11,7 @@ import {createPhoneSession} from '../../src/subscription/text.mjs';
 installCompanion({id:'c'.repeat(32),name:'小满',personality:'虚构的旅伴',localAsr:true,
   chatSource:'api',callSource:'subscription',voiceModel:'test-voice',voiceEffort:'low'});
 
-function mockThreads(t){
+function mockThreads(t,onTurn){
   const tasks=[],clients=[],closed=new Set();
   t.mock.method(globalThis,'fetch',()=>assert.fail('no API request'));
   t.mock.method(CodexSession.prototype,'start',async function(){
@@ -32,6 +32,7 @@ function mockThreads(t){
     assert(!closed.has(p.threadId));
     const input=JSON.parse(p.input[0].text);
     tasks.push({id:p.threadId,rules:this.rules,input,text:p.input[0].text});
+    if(onTurn)return onTurn(this,tasks.length);
     if(input.at(-1).text==='等待中')return {};
     const text=JSON.stringify({out:'好呀。',ja:'いいよ。',tone:'warm',searchQuery:''});
     this.emit('notice','thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:30,inputTokens:20,cachedInputTokens:10}}});
@@ -40,6 +41,102 @@ function mockThreads(t){
   });
   return {tasks,clients,closed};
 }
+
+function streamingPhone(t){
+  const call=new AbortController(),session=createPhoneSession(call.signal);
+  t.after(()=>call.abort());
+  const lines=[],deltas=[];
+  let emit;
+  const {tasks}=mockThreads(t,(client,index)=>{
+    const threadId=client.threadId,turnId='turn-'+index;
+    emit=(name,data)=>client.emit('notice',name,{threadId,turnId,...data});
+    // Simulate a stale notification on this thread before the RPC acknowledgement.
+    if(index>1)emit('turn/completed',{turnId:'turn-1',turn:{id:'turn-1',status:'failed'}});
+    emit('turn/started',{turn:{id:turnId}});
+    return {turn:{id:turnId}};
+  });
+  const start=async(question,signal)=>{
+    const payload={input:question,text:{format:{name:'astra_phone_reply',schema:{type:'object'}}}};
+    const result=subscriptionProvider('',payload,{signal,onTextDelta:piece=>deltas.push(piece),
+      phone:{send:session.send,opening:{},lines,data:{},question}},'test-voice');
+    await new Promise(resolve=>setImmediate(resolve));
+    return {result,emit};
+  };
+  return {start,deltas,lines,tasks,session};
+}
+
+test('only final subscription phone deltas reach the current turn before completion, preserving the full reply and usage',async t=>{
+  const {start,deltas,lines,tasks}=streamingPhone(t);
+  const first=await start('今天听什么？');
+  const item={type:'agentMessage',id:'answer',phase:'final_answer'};
+  const push=(id,delta,extra={})=>first.emit('item/agentMessage/delta',{itemId:id,delta,...extra});
+  for(const phase of ['commentary','partial_answer',null]){
+    first.emit('item/started',{item:{...item,id:'other',phase}});
+    push('other','不要念。');
+  }
+  first.emit('item/started',{item});
+  first.emit('item/reasoning/textDelta',{itemId:item.id,delta:'推理'});
+  push(item.id,'其他伙伴',{threadId:'wrong'});
+  push(item.id,'上一轮',{turnId:'wrong'});
+  push('other','其他消息');
+  push(item.id,'{"out":"听');
+  push(item.id,'二胡。"}');
+  assert.deepEqual(deltas,['{"out":"听','二胡。"}']);
+  const text=deltas.join('');
+  first.emit('item/completed',{item:{...item,text}});
+  push(item.id,'重复的末尾。');
+  first.emit('thread/tokenUsage/updated',{tokenUsage:{last:{totalTokens:40,inputTokens:24,cachedInputTokens:10}}});
+  first.emit('turn/completed',{turn:{status:'completed',items:[{...item,phase:'commentary',text:'旁白'}]}});
+  const result=await first.result;
+  assert.equal(result.output[0].content[0].text,text);
+  assert.equal(result.usage.input_tokens_details.cached_tokens,10);
+  lines.push(['对方','今天听什么？'],['我','听二胡。']);
+  const next=await start('那明天呢？');
+  assert.equal(tasks[0].id,tasks[1].id);
+  first.emit('item/started',{item});
+  push(item.id,'串轮。');
+  first.emit('turn/completed',{turn:{status:'failed'}});
+  next.emit('item/started',{item});
+  next.emit('item/agentMessage/delta',{itemId:item.id,delta:'{"out":'});
+  next.emit('error',{willRetry:true});
+  next.emit('item/started',{item});
+  next.emit('item/agentMessage/delta',{itemId:item.id,delta:'重试。'});
+  const final='{"out":"听小提琴。"}';
+  next.emit('turn/completed',{turn:{status:'completed',items:[{...item,text:final}]}});
+  assert.equal((await next.result).output[0].content[0].text,final);
+  assert.equal(deltas.join(''),text+'{"out":');
+});
+
+test('switching a camera during early playback finishes this answer and retires the old thread',async t=>{
+  const {start,session,tasks,lines}=streamingPhone(t);
+  const question='换个角度看看？',text='{"out":"小猫真可爱。"}';
+  const finish=async current=>{
+    current.emit('turn/completed',{turn:{status:'completed',items:[{type:'agentMessage',text}]}});
+    assert.equal((await current.result).output[0].content[0].text,text);
+  };
+  const first=await start(question);
+  session.reset({finishTurn:true});
+  await finish(first);
+  lines.push(['对方',question],['我','小猫真可爱。']);
+  await finish(await start('现在呢？'));
+  assert.notEqual(tasks[0].id,tasks[1].id);
+});
+test('resetting or interrupting a subscription phone turn stops delayed speech, and legacy replies still work',async t=>{
+  const {start,deltas,session}=streamingPhone(t);
+  for(const reset of [false,true]){
+    const job=new AbortController();
+    const {result,emit}=await start('等等。',job.signal);
+    emit('item/started',{item:{type:'agentMessage',phase:'final_answer',id:'answer'}});
+    if(reset)session.reset();else job.abort();
+    emit('item/agentMessage/delta',{itemId:'answer',delta:'不要念。'});
+    await assert.rejects(result,{name:'AbortError'});
+  }
+  const {result,emit}=await start('继续。');
+  const text='{"out":"好呀。"}';
+  emit('turn/completed',{turn:{status:'completed',items:[{type:'agentMessage',text}]}});
+  assert.equal((await result).output[0].content[0].text,text);
+  assert.deepEqual(deltas,[]);
+});
 
 test('subscription replies follow actual playback, rebuilding only from the accepted timeline on interruption or change of view',async t=>{
   const {tasks,closed}=mockThreads(t);
@@ -100,6 +197,28 @@ test('subscription replies follow actual playback, rebuilding only from the acce
   assert(closed.has(afterAside.id));
 });
 
+test('timed visual records reuse the subscription and do not replay copies of aging snapshots on rebuild',async t=>{
+  const {tasks}=mockThreads(t);
+  const ac=new AbortController(),subscriptionPhone=createPhoneSession(ac.signal);
+  t.after(()=>ac.abort());
+  const send=forCall(phoneAnswer),history=[];
+  async function ask(question,subscriptionView,played=true){
+    await send('',history,question,{language:'zh',subscriptionPhone,subscriptionView});
+    if(played)history.push({role:'user',content:question},{role:'assistant',content:'好呀。'});
+    return tasks.at(-1);
+  }
+  const a=await ask('这是什么？','当前画面（约1秒前拍摄）：有蓝伞。\n此前画面（约4秒前，仅作回忆）：手里有水杯。');
+  const b=await ask('再看一下。','本轮未取得新画面，以下仅作回忆。\n此前画面（约6秒前，仅作回忆）：有蓝伞。');
+  assert.equal(b.id,a.id);
+  assert.match(b.input[0].text,/画面记录.*未取得新画面.*蓝伞/);
+  assert.doesNotMatch(b.text,/水杯/);
+  await ask('等一下。','当前画面（约1秒前拍摄）：有白伞。',false);
+  const c=await ask('换了什么？','当前画面（约1秒前拍摄）：手里有苹果。\n此前画面（约9秒前，仅作回忆）：有蓝伞。');
+  assert.notEqual(c.id,b.id);
+  assert.equal(c.text.match(/蓝伞/g)?.length,1);
+  assert.doesNotMatch(c.text,/水杯|白伞|约6秒前/);
+  assert.match(c.text,/苹果.*约9秒前/);
+});
 test('concurrent subscriptions never share threads or stale instructions and an aborted turn is discarded',async t=>{
   const {tasks,closed}=mockThreads(t);
   const a=new AbortController(),b=new AbortController();

@@ -451,6 +451,51 @@ const bilingualMenu=[{id:'iro'},{id:'nagi',language:'ja'},{id:'yun',language:'zh
 const availableIn=(language,id)=>bilingualMenu.some(v=>v.id===id&&(!v.language||language===v.language));
 const zhShort={out:'这道题你自己做，我就在旁边看着。',speak:true};
 
+test('QQ asks for tone only with the active directed Mandarin speaker, never in the caption or memory',async t=>{
+  const requests=[],spoken=[];
+  const response={out:'主人，我可没偷吃呀。',tone:'tease',speak:true};
+  const f=fixture(t,{bot:{ttsVoices:bilingualMenu,ask:async(h,text,ctx)=>{
+    requests.push(ctx.qqVoiceTone);return {...response};
+  }},worker:{available:availableIn,speech:({voiceId})=>({
+    model:'breeze',dynamicTone:voiceId==='yun',ready:Promise.resolve(),
+    async speak(text,tone){spoken.push({text,tone});return 'local';},close(){this.closed=true;}
+  })}});
+  assert.equal(f.bot.configure('qqVoiceLanguage','zh'),'ok');
+  assert.equal(f.bot.configure('qqTtsZh','yun'),'ok');
+  assert.equal(f.bot.configure('qqVoice',true),'ok');
+  await f.bot.handle(incoming('a','刚才谁吃了鱼丸？'));
+  assert.deepEqual(requests,[true]);
+  assert.deepEqual(spoken,[{text:response.out,tone:'tease'}]);
+  assert.deepEqual(f.sent,[['a','voice',1],['a',response.out,2]]);
+  assert.deepEqual(f.db().turns,[{user:'刚才谁吃了鱼丸？',assistant:response.out}]);
+  assert.equal(f.bot.configure('qqTtsZh','iro'),'ok');
+  await f.bot.handle(incoming('b','真的？'));
+  assert.deepEqual(requests,[true,undefined]);
+});
+
+test('one Mandarin QQ request selects an allowlisted tone, including pictures and text fallback',async t=>{
+  const bodies=[];let result={...zhShort,tone:'soft',ja:'読まない'};
+  t.mock.method(globalThis,'fetch',async(url,{body})=>{
+    bodies.push(JSON.parse(body));
+    return Response.json({output:[{type:'message',content:[{text:JSON.stringify(result)}]}]});
+  });
+  const ctx={qqVoice:true,qqVoiceLanguage:'zh',qqVoiceTone:true,web:{plan:true}};
+  for(const images of [undefined,[{type:'input_image',image_url:'data:image/png;base64,AAAA'}]]){
+    const r=await answer('test',[],'陪我坐一会儿吧',{...ctx,images});
+    assert.equal(r.tone,'soft');assert.equal(r.ja,undefined);
+    assert.deepEqual(voiceLine(r,'zh'),{text:zhShort.out,tone:'soft'});
+    const schema=bodies.at(-1).text.format.schema;
+    assert(schema.required.includes('tone'));
+    assert.deepEqual(schema.properties.tone.enum,['quiet','warm','tease','bright','soft']);
+    assert(!('ja' in schema.properties));
+  }
+  assert.equal(bodies.length,2);
+  for(const change of [{speak:false},{tone:'[惊喜]'},{tone:{}},{searchQuery:'最新消息'}]){
+    result={...zhShort,tone:'warm',...change};
+    assert.equal((await answer('test',[],'好呀',ctx)).tone,undefined);
+  }
+});
+
 test('QQ Chinese uses the original text, keeps one turn and saves a distinct voice per language',async t=>{
   const asked=[];
   const f=fixture(t,{bot:{ttsVoices:bilingualMenu,ask:async(h,text,ctx)=>{

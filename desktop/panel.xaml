@@ -183,6 +183,8 @@
               <Trigger Property="Tag" Value="groupQuiet"><Setter TargetName="Unit" Property="Text" Value="分钟"/></Trigger>
               <Trigger Property="Tag" Value="groupLimit"><Setter TargetName="Unit" Property="Text" Value="次"/></Trigger>
               <Trigger Property="Tag" Value="asrPauseMs"><Setter TargetName="Unit" Property="Text" Value="毫秒"/></Trigger>
+              <Trigger Property="Tag" Value="sightCameraEdge"><Setter TargetName="Unit" Property="Text" Value="像素"/></Trigger>
+              <Trigger Property="Tag" Value="sightScreenEdge"><Setter TargetName="Unit" Property="Text" Value="像素"/></Trigger>
               <Trigger Property="Tag" Value="rvcIndexRate"><Setter TargetName="Unit" Property="Text" Value="%"/></Trigger>
               <Trigger Property="Tag" Value="rvcPitch"><Setter TargetName="Unit" Property="Text" Value="半音"/></Trigger>
               <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#B9AFE7"/></Trigger>
@@ -314,6 +316,66 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <!-- The import and edit dialogs each load independent copies for Mandarin and Japanese. -->
+    <Style x:Key="VoiceStyleEntry" TargetType="TextBox">
+      <Setter Property="Background" Value="White"/>
+      <Setter Property="BorderBrush" Value="#DDDDEE"/>
+      <Setter Property="Padding" Value="8,5"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="MaxLength" Value="160"/>
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="MaxHeight" Value="78"/>
+      <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TextBox">
+            <Border x:Name="Field" CornerRadius="7" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Field" Property="BorderBrush" Value="#9281DB"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <DataTemplate x:Key="VoiceStyleEditor">
+      <Border CornerRadius="9" BorderThickness="1" BorderBrush="#E6E4F1" Background="#F9F9FD" Padding="10,8" Margin="0,9,0,0">
+        <Expander x:Name="Body" HorizontalContentAlignment="Stretch" Foreground="#40365C">
+          <Expander.Header>
+            <StackPanel Orientation="Horizontal">
+              <TextBlock x:Name="Heading" FontWeight="SemiBold" FontSize="14" Margin="5,0,12,0"/>
+              <TextBlock x:Name="Summary" Style="{StaticResource Small}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Expander.Header>
+          <StackPanel Margin="2,8,2,3">
+            <DockPanel>
+              <Button x:Name="Clear" Style="{StaticResource Plain}" DockPanel.Dock="Right" Content="仅用参考音" Foreground="#6756BC" Padding="5,3" ToolTip="清空本语言的提示词和温度，关闭动态情绪。保存后生效。"/>
+              <Button x:Name="Restore" Style="{StaticResource Plain}" DockPanel.Dock="Right" Content="恢复预设" Foreground="#6756BC" Padding="5,3" Margin="0,0,6,0"/>
+              <TextBlock FontSize="13" VerticalAlignment="Center" Text="基础提示词 · 可留空"/>
+            </DockPanel>
+            <TextBox x:Name="Prompt" Style="{StaticResource VoiceStyleEntry}" MaxLength="240" MinHeight="48" Margin="0,5,0,0" AutomationProperties.Name="基础提示词"/>
+            <DockPanel x:Name="Sampling" Margin="0,12,0,0">
+              <TextBox x:Name="Temperature" DockPanel.Dock="Right" Width="80" MaxLength="12" Style="{StaticResource VoiceStyleEntry}" TextAlignment="Center" TextWrapping="NoWrap" AutomationProperties.Name="采样温度"/>
+              <TextBlock FontSize="13" VerticalAlignment="Center" Text="采样温度"/>
+              <TextBlock x:Name="Range" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="12,0,8,0" Text="0.1–2.0，留空用模型默认值"/>
+            </DockPanel>
+            <DockPanel Margin="0,12,0,0">
+              <CheckBox x:Name="Dynamic" DockPanel.Dock="Right" Style="{StaticResource Switch}" AutomationProperties.Name="动态情绪"/>
+              <TextBlock Style="{StaticResource Label}" VerticalAlignment="Center" Text="动态情绪"/>
+            </DockPanel>
+            <StackPanel x:Name="Tones" Visibility="Collapsed">
+              <TextBlock Style="{StaticResource Small}" Text="按对话情绪选用下面的提示词。留空时使用基础提示词。" Margin="0,5,0,2"/>
+              <DockPanel Margin="0,6,0,0"><TextBlock Width="42" VerticalAlignment="Center" FontSize="13" Text="轻声"/><TextBox x:Name="Quiet" Style="{StaticResource VoiceStyleEntry}" AutomationProperties.Name="轻声提示词"/></DockPanel>
+              <DockPanel Margin="0,6,0,0"><TextBlock Width="42" VerticalAlignment="Center" FontSize="13" Text="亲切"/><TextBox x:Name="Warm" Style="{StaticResource VoiceStyleEntry}" AutomationProperties.Name="亲切提示词"/></DockPanel>
+              <DockPanel Margin="0,6,0,0"><TextBlock Width="42" VerticalAlignment="Center" FontSize="13" Text="调皮"/><TextBox x:Name="Tease" Style="{StaticResource VoiceStyleEntry}" AutomationProperties.Name="调皮提示词"/></DockPanel>
+              <DockPanel Margin="0,6,0,0"><TextBlock Width="42" VerticalAlignment="Center" FontSize="13" Text="惊喜"/><TextBox x:Name="Bright" Style="{StaticResource VoiceStyleEntry}" AutomationProperties.Name="惊喜提示词"/></DockPanel>
+              <DockPanel Margin="0,6,0,0"><TextBlock Width="42" VerticalAlignment="Center" FontSize="13" Text="安慰"/><TextBox x:Name="Soft" Style="{StaticResource VoiceStyleEntry}" AutomationProperties.Name="安慰提示词"/></DockPanel>
+            </StackPanel>
+          </StackPanel>
+        </Expander>
+      </Border>
+    </DataTemplate>
   </Window.Resources>
   <Grid Name="CanvasRoot" Background="#F5F5FA">
     <Grid.RowDefinitions>
@@ -680,8 +742,8 @@
                 <Grid.ColumnDefinitions><ColumnDefinition Width="155"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Border CornerRadius="9" Background="#F2F1F9" Padding="3" VerticalAlignment="Center">
                   <UniformGrid Name="QQVoiceLanguages" Rows="1" Columns="2" AutomationProperties.Name="QQ 语音语言">
-                    <RadioButton Name="QQVoiceJa" GroupName="QQVoiceLanguage" Tag="ja" Style="{StaticResource Pill}" Content="日语" ToolTip="日语配音可选 Irodori 或 VoxCPM 2" IsChecked="True"/>
-                    <RadioButton Name="QQVoiceZh" GroupName="QQVoiceLanguage" Tag="zh" Style="{StaticResource Pill}" Content="中文" ToolTip="中文配音可选 VoxCPM 2 或 Breeze TTS 2"/>
+                    <RadioButton Name="QQVoiceJa" GroupName="QQVoiceLanguage" Tag="ja" Style="{StaticResource Pill}" Content="日语" ToolTip="使用为日语声线配置的配音模型" IsChecked="True"/>
+                    <RadioButton Name="QQVoiceZh" GroupName="QQVoiceLanguage" Tag="zh" Style="{StaticResource Pill}" Content="中文" ToolTip="使用为中文声线配置的配音模型"/>
                   </UniformGrid>
                 </Border>
                 <TextBlock Grid.Column="1" Style="{StaticResource Label}" Text="声线" VerticalAlignment="Center" Margin="22,0,12,0"/>
@@ -1073,6 +1135,15 @@
                     </Border>
                   </StackPanel>
                   <StackPanel Name="CompanionApiForm" Visibility="Collapsed">
+                    <Border Name="CodexHostBar" Visibility="Collapsed" Background="#F3F1FC" CornerRadius="8" Padding="10,7" Margin="0,0,0,9">
+                      <StackPanel>
+                        <DockPanel>
+                          <Button Name="CodexSwitch" DockPanel.Dock="Right" Style="{StaticResource Tool}" Padding="10,3" Height="29" FontSize="12"/>
+                          <TextBlock Name="CodexLocation" FontWeight="SemiBold" Foreground="#473E71" VerticalAlignment="Center" FontSize="13"/>
+                        </DockPanel>
+                        <TextBlock Name="CodexScope" Style="{StaticResource Small}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                      </StackPanel>
+                    </Border>
                     <StackPanel Name="CompanionRoles">
                       <Grid Margin="0,2,0,0">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="132"/><ColumnDefinition/><ColumnDefinition Width="80"/></Grid.ColumnDefinitions>
@@ -1581,7 +1652,7 @@
           <Border Style="{StaticResource Card}" Padding="20,17,20,12">
             <Grid>
               <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="86"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <TextBlock Text="最长通话" Style="{StaticResource Label}" VerticalAlignment="Center"/>
@@ -1618,6 +1689,33 @@
               </Grid>
               <TextBlock Grid.Row="3" Grid.ColumnSpan="3" Style="{StaticResource Small}" Margin="0,11,0,0" TextWrapping="Wrap"
                          Text="切到后台后，通话、已分享的画面和录制会继续。电脑录横屏，手机录竖屏。"/>
+              <Grid Grid.Row="4" Grid.ColumnSpan="3" Margin="0,14,0,2">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="性能计时" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Name="CallTimingHint" Style="{StaticResource Small}" Margin="0,0,12,0" VerticalAlignment="Center"
+                           Text="本地识别可看分段耗时，GPT-Live 可看转写和出声时间。接听前可临时开关。" TextWrapping="Wrap"/>
+                <CheckBox Grid.Column="2" Name="CallTiming" Style="{StaticResource Switch}" IsChecked="False"
+                          AutomationProperties.Name="性能计时" AutomationProperties.HelpText="{Binding Text, ElementName=CallTimingHint}"
+                          ToolTip="为这位伙伴默认开启性能计时。通话页显示每轮耗时和平均值，计时不记录对话内容。"/>
+              </Grid>
+              <Grid Grid.Row="5" Grid.ColumnSpan="3" Margin="0,12,0,2" Name="ModelStreamingRow" Visibility="Collapsed">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="模型流式回复" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Name="ModelStreamingHint" Style="{StaticResource Small}" Margin="0,0,12,0" VerticalAlignment="Center"
+                           Text="模型写好第一小句就可以开始配音。" TextWrapping="Wrap"/>
+                <CheckBox Grid.Column="2" Name="ModelStreaming" Style="{StaticResource Switch}" IsChecked="False"
+                          AutomationProperties.Name="模型流式回复" AutomationProperties.HelpText="{Binding Text, ElementName=ModelStreamingHint}"
+                          ToolTip="仅用于本地语音识别通话。关闭后，等模型写完回复再配音。"/>
+              </Grid>
+              <Grid Grid.Row="6" Grid.ColumnSpan="3" Margin="0,12,0,2">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="110"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="语音流式播放" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Name="AudioStreamingHint" Style="{StaticResource Small}" Margin="0,0,12,0" VerticalAlignment="Center"
+                           Text="所有支持流式播放的声线都能边合成边播放。" TextWrapping="Wrap"/>
+                <CheckBox Grid.Column="2" Name="AudioStreaming" Style="{StaticResource Switch}" IsChecked="True"
+                          AutomationProperties.Name="语音流式播放" AutomationProperties.HelpText="{Binding Text, ElementName=AudioStreamingHint}"
+                          ToolTip="只影响通话配音。关闭后，每段语音合成完再播放。"/>
+              </Grid>
             </Grid>
           </Border>
           <Border Name="AsrSettings" Style="{StaticResource Card}" Padding="20,14" Margin="0,14,0,0" Visibility="Collapsed">
@@ -1708,26 +1806,47 @@
               </Grid>
             </StackPanel>
           </Border>
-          <Border Name="SubscriptionSightOptions" Visibility="Collapsed" Style="{StaticResource Card}" Padding="20,14,20,15" Margin="0,14,0,0">
+          <Border Name="SubscriptionSightOptions" Visibility="Collapsed" Style="{StaticResource Card}" Padding="20,14,20,15" Margin="0,14,0,0"
+                  AutomationProperties.HelpText="{Binding Text, ElementName=SightScope}">
             <StackPanel>
               <DockPanel>
                 <TextBlock Style="{StaticResource Label}" Text="看图间隔" VerticalAlignment="Center"/>
                 <TextBlock Name="SightScope" Style="{StaticResource Small}" Margin="17,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
-                           Text="仅用于本地识别和 GPT-Live 订阅通话。GPT-Live API 直接接收视频，不受此间隔影响。"
+                           Text="看图设置仅用于本地识别和 GPT-Live 订阅。GPT-Live API 直接接收视频。"
                            ToolTip="开镜头或共享屏幕时，通话辅助模型会参考最近 3 轮对话和上一帧的描述。"/>
               </DockPanel>
               <Grid Margin="0,12,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
                 <StackPanel>
-                  <TextBlock Text="你说话时的最短间隔" Foreground="#565676" FontSize="13" Margin="1,0,0,5"/>
-                  <TextBox Name="SightActive" Tag="sightActive" Style="{StaticResource CallNumber}" AutomationProperties.Name="说话时看图间隔" AutomationProperties.HelpText="{Binding Text, ElementName=SightScope}" ToolTip="默认 2.5 秒。你说话或她准备就新画面搭话时，按这个间隔检查变化。"/>
+                  <TextBlock Text="互动时的最短间隔" Foreground="#565676" FontSize="13" Margin="1,0,0,5"/>
+                  <TextBox Name="SightActive" Tag="sightActive" Style="{StaticResource CallNumber}" AutomationProperties.Name="互动时看图间隔" ToolTip="默认 2.5 秒。适用于 GPT-Live 订阅听你说话时，以及伙伴准备根据新画面搭话时。本地识别在你说完后立即取图。"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
                   <TextBlock Text="安静时的最短间隔" Foreground="#565676" FontSize="13" Margin="1,0,0,5"/>
-                  <TextBox Name="SightIdle" Tag="sightIdle" Style="{StaticResource CallNumber}" AutomationProperties.Name="安静时看图间隔" AutomationProperties.HelpText="{Binding Text, ElementName=SightScope}" ToolTip="默认 6 秒。画面明显变化才会更新，关闭主动搭话后也能看图。"/>
+                  <TextBox Name="SightIdle" Tag="sightIdle" Style="{StaticResource CallNumber}" AutomationProperties.Name="安静时看图间隔" ToolTip="默认 6 秒。画面明显变化才会更新，关闭主动搭话后也能看图。"/>
                 </StackPanel>
               </Grid>
-              <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" LineHeight="19" TextWrapping="Wrap" Text="可填 1–300 秒，支持一位小数。画面没变化时不重复发送，间隔越短，看图次数和用量可能越多。"/>
+              <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" LineHeight="19" TextWrapping="Wrap" Text="可填 1–300 秒，支持一位小数。本地识别在你说完后立即取图，不受这里的间隔限制。"/>
+              <Border Height="1" Background="#EBEEF5" Margin="0,14,0,14"/>
+              <DockPanel>
+                <TextBlock Style="{StaticResource Label}" Text="看图清晰度" VerticalAlignment="Center"/>
+                <TextBlock Style="{StaticResource Small}" Margin="17,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                           Text="只调整发给模型的图片。超过上限时等比缩小，小图不放大。预览和录像不受影响。"/>
+              </DockPanel>
+              <Grid Margin="0,12,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="摄像头长边上限" Foreground="#565676" FontSize="13" Margin="1,0,0,5"/>
+                  <TextBox Name="SightCameraEdge" Tag="sightCameraEdge" Style="{StaticResource CallNumber}" AutomationProperties.Name="摄像头长边上限"
+                           ToolTip="默认 720 像素。例如 1280×720 的画面会缩至 720×405。想看清细节时可以调高。"/>
+                </StackPanel>
+                <StackPanel Grid.Column="2">
+                  <TextBlock Text="共享屏幕长边上限" Foreground="#565676" FontSize="13" Margin="1,0,0,5"/>
+                  <TextBox Name="SightScreenEdge" Tag="sightScreenEdge" Style="{StaticResource CallNumber}" AutomationProperties.Name="共享屏幕长边上限"
+                           ToolTip="默认 1728 像素。例如 1920×1080 的画面通常会缩至 1728×972。"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock Style="{StaticResource Small}" Margin="0,8,0,0" LineHeight="19" TextWrapping="Wrap" Text="可填 320–1728 之间的整数。上限越高，流量和模型用量可能越高。"/>
             </StackPanel>
           </Border>
           <Border Name="PhoneCard" Style="{StaticResource Card}" Padding="20,14,20,15" Margin="0,14,0,0">
@@ -2243,19 +2362,26 @@
       </Grid>
     </Border>
     <Grid Name="ImportShade" Grid.RowSpan="5" Panel.ZIndex="50" Background="#70202039" Visibility="Collapsed"
+          WindowChrome.IsHitTestVisibleInChrome="True"
           KeyboardNavigation.TabNavigation="Cycle" KeyboardNavigation.ControlTabNavigation="Cycle">
-      <Border Name="VoiceEditor" Style="{StaticResource Card}" Width="478" VerticalAlignment="Center" Padding="24,22" Visibility="Collapsed">
-        <StackPanel>
+      <Border Name="VoiceEditor" Style="{StaticResource Card}" Width="526" MaxHeight="672" VerticalAlignment="Center" Padding="24,22" Visibility="Collapsed">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
           <DockPanel>
             <Button Name="VoiceEditAdd" Content="＋ 导入声线" DockPanel.Dock="Right" Style="{StaticResource Tool}" Foreground="#6756BC" Padding="10,5"/>
             <Button Name="VoiceEditHidden" Content="已移出" DockPanel.Dock="Right" Style="{StaticResource Plain}" Foreground="#6756BC" Padding="10,5" Margin="0,0,5,0" Visibility="Collapsed"/>
             <TextBlock FontWeight="SemiBold" FontSize="19" VerticalAlignment="Center" Text="编辑声线"/>
           </DockPanel>
-          <TextBlock Style="{StaticResource Small}" Margin="0,8,0,17" Text="所有伙伴共用声线和合成模型。通话和 QQ 可以分别选声线。" TextWrapping="Wrap"/>
-          <StackPanel Name="VoiceEditFields">
+          <TextBlock Grid.Row="1" Style="{StaticResource Small}" Margin="0,8,0,17" Text="所有伙伴共用声线和合成模型。通话和 QQ 可以分别选声线。" TextWrapping="Wrap"/>
+          <Grid Grid.Row="2" Name="VoiceEditFields">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
             <ComboBox Name="VoiceEditList" SelectedValuePath="Tag" Style="{StaticResource CallPicker}" Height="38" AutomationProperties.Name="选择要编辑的声线"/>
-            <TextBlock Name="VoiceEditDetail" Style="{StaticResource Small}" Margin="2,6,0,0" TextWrapping="Wrap"/>
-            <Grid Name="VoiceEditOptions" Margin="0,16,0,0">
+            <TextBlock Grid.Row="1" Name="VoiceEditDetail" Style="{StaticResource Small}" Margin="2,6,0,0" TextWrapping="Wrap"/>
+            <ScrollViewer Grid.Row="2" Name="VoiceEditBody" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,14,0,0">
+            <Grid Name="VoiceEditOptions" Margin="0,0,5,0">
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition Width="146"/></Grid.ColumnDefinitions>
               <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="37"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
               <DockPanel Margin="0,0,0,7">
@@ -2275,17 +2401,11 @@
                 <UniformGrid Rows="1" Margin="-5,0">
                   <StackPanel Name="VoiceEditZhField" Margin="5,0">
                     <TextBlock Text="中文 TTS 模型" Style="{StaticResource Small}" Margin="0,0,0,5"/>
-                    <ComboBox Name="VoiceEditModelZh" SelectedValuePath="Tag" SelectedIndex="0" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="中文 TTS 模型">
-                      <ComboBoxItem Tag="voxcpm" Content="VoxCPM 2"/>
-                      <ComboBoxItem Tag="breeze" Content="Breeze TTS 2"/>
-                    </ComboBox>
+                    <ComboBox Name="VoiceEditModelZh" SelectedValuePath="Tag" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="中文 TTS 模型"/>
                   </StackPanel>
                   <StackPanel Name="VoiceEditJaField" Margin="5,0">
                     <TextBlock Text="日语 TTS 模型" Style="{StaticResource Small}" Margin="0,0,0,5"/>
-                    <ComboBox Name="VoiceEditModelJa" SelectedValuePath="Tag" SelectedIndex="0" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="日语 TTS 模型">
-                      <ComboBoxItem Tag="irodori" Content="Irodori"/>
-                      <ComboBoxItem Tag="voxcpm" Content="VoxCPM 2"/>
-                    </ComboBox>
+                    <ComboBox Name="VoiceEditModelJa" SelectedValuePath="Tag" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="日语 TTS 模型"/>
                   </StackPanel>
                 </UniformGrid>
                 <TextBlock Name="VoiceEditModelWarning" Foreground="#975814" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"/>
@@ -2295,34 +2415,40 @@
                     <TextBox Name="VoiceEditRefText" MaxLength="1000" Background="Transparent" BorderThickness="0" FontSize="13.5" Height="62" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Breeze 参考音逐字稿"/>
                   </Border>
                 </StackPanel>
+                <StackPanel Name="VoiceEditStyles"/>
               </StackPanel>
             </Grid>
-          </StackPanel>
-          <Border Name="VoiceEditNote" Background="#F5F4FC" CornerRadius="9" Padding="13,11" Margin="0,14,0,0">
+            </ScrollViewer>
+          </Grid>
+          <Border Grid.Row="3" Name="VoiceEditNote" Background="#F5F4FC" CornerRadius="9" Padding="13,11" Margin="0,14,0,0">
             <ScrollViewer Name="VoiceEditScroll" MaxHeight="96" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
               <TextBlock Name="VoiceEditHint" Foreground="#554A88" FontSize="13" LineHeight="20" TextWrapping="Wrap"/>
             </ScrollViewer>
           </Border>
-          <TextBlock Name="VoiceEditStatus" Style="{StaticResource Small}" Margin="0,9,0,0" TextWrapping="Wrap"/>
-          <DockPanel LastChildFill="False" Margin="0,18,0,0">
+          <TextBlock Grid.Row="4" Name="VoiceEditStatus" Style="{StaticResource Small}" Margin="0,9,0,0" TextWrapping="Wrap"/>
+          <DockPanel Grid.Row="5" LastChildFill="False" Margin="0,18,0,0">
             <Button Name="VoiceEditRemove" Content="删除声线" Style="{StaticResource Plain}" Foreground="#AC4055" Padding="0,6,10,6" DockPanel.Dock="Left"/>
             <Button Name="VoiceEditSave" Content="保存修改" Style="{StaticResource Primary}" DockPanel.Dock="Right" Height="36" MinWidth="104"/>
             <Button Name="VoiceEditClose" Content="关闭" Style="{StaticResource Tool}" Height="36" MinWidth="72" DockPanel.Dock="Right" Margin="0,0,10,0"/>
           </DockPanel>
-        </StackPanel>
+        </Grid>
       </Border>
-      <Border Name="ImportCard" Style="{StaticResource Card}" Width="478" VerticalAlignment="Center" Padding="24,22">
-        <StackPanel>
+      <Border Name="ImportCard" Style="{StaticResource Card}" Width="526" MaxHeight="672" VerticalAlignment="Center" Padding="24,22">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+          </Grid.RowDefinitions>
           <TextBlock Name="ImportTitle" FontWeight="SemiBold" FontSize="19" Text="导入记忆" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Name="ImportFile" Margin="0,6,0,15" Foreground="#72758A" FontSize="13" TextTrimming="CharacterEllipsis"/>
-          <Border Background="#F5F4FC" CornerRadius="10" Padding="14,12">
+          <TextBlock Grid.Row="1" Name="ImportFile" Margin="0,6,0,15" Foreground="#72758A" FontSize="13" TextTrimming="CharacterEllipsis"/>
+          <Border Grid.Row="2" Background="#F5F4FC" CornerRadius="10" Padding="14,12">
             <StackPanel>
               <TextBlock Name="ImportSummary" Foreground="#4C418A" FontWeight="SemiBold" TextWrapping="Wrap"/>
               <TextBlock Name="ImportDetail" Style="{StaticResource Small}" TextWrapping="Wrap" Margin="0,6,0,0"/>
               <TextBlock Name="ImportSample" TextWrapping="Wrap" Foreground="#46465C" FontSize="13" Margin="0,10,0,0" LineHeight="20" MaxHeight="80" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
           </Border>
-          <UniformGrid Name="ExportFields" Rows="2" Columns="2" Margin="0,12,0,0" Visibility="Collapsed">
+          <UniformGrid Grid.Row="3" Name="ExportFields" Rows="2" Columns="2" Margin="0,12,0,0" Visibility="Collapsed">
             <UniformGrid.Resources>
               <Style TargetType="CheckBox">
                 <Setter Property="Padding" Value="6,0,0,0"/>
@@ -2336,7 +2462,8 @@
             <CheckBox Name="ExportDigest" Tag="digest" Content="早期对话摘要"/>
             <CheckBox Name="ExportCall" Tag="callSummary" Content="上次通话摘要"/>
           </UniformGrid>
-          <Grid Name="ImportFields" Margin="0,16,0,0" Visibility="Collapsed">
+          <ScrollViewer Grid.Row="4" Name="ImportBody" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+          <Grid Name="ImportFields" Margin="0,14,5,0" Visibility="Collapsed">
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="14"/><ColumnDefinition Width="146"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <StackPanel>
@@ -2357,17 +2484,11 @@
               <UniformGrid Rows="1" Margin="-5,0">
                 <StackPanel Name="ImportZhField" Margin="5,0">
                   <TextBlock Text="中文 TTS 模型" Style="{StaticResource Small}" Margin="0,0,0,5"/>
-                  <ComboBox Name="ImportModelZh" SelectedValuePath="Tag" SelectedIndex="0" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="中文 TTS 模型">
-                    <ComboBoxItem Tag="voxcpm" Content="VoxCPM 2"/>
-                    <ComboBoxItem Tag="breeze" Content="Breeze TTS 2"/>
-                  </ComboBox>
+                  <ComboBox Name="ImportModelZh" SelectedValuePath="Tag" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="中文 TTS 模型"/>
                 </StackPanel>
                 <StackPanel Name="ImportJaField" Margin="5,0">
                   <TextBlock Text="日语 TTS 模型" Style="{StaticResource Small}" Margin="0,0,0,5"/>
-                  <ComboBox Name="ImportModelJa" SelectedValuePath="Tag" SelectedIndex="0" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="日语 TTS 模型">
-                    <ComboBoxItem Tag="irodori" Content="Irodori"/>
-                    <ComboBoxItem Tag="voxcpm" Content="VoxCPM 2"/>
-                  </ComboBox>
+                  <ComboBox Name="ImportModelJa" SelectedValuePath="Tag" Style="{StaticResource CallPicker}" Height="36" AutomationProperties.Name="日语 TTS 模型"/>
                 </StackPanel>
               </UniformGrid>
               <TextBlock Name="ImportModelWarning" Foreground="#975814" TextWrapping="Wrap" FontSize="12" Margin="0,6,0,0" Visibility="Collapsed"/>
@@ -2377,16 +2498,18 @@
                   <TextBox Name="ImportRefText" MaxLength="1000" Background="Transparent" BorderThickness="0" FontSize="13.5" Height="62" TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Breeze 参考音逐字稿"/>
                 </Border>
               </StackPanel>
+              <StackPanel Name="ImportStyles"/>
             </StackPanel>
           </Grid>
-          <TextBlock Name="ImportHint" Style="{StaticResource Small}" Margin="0,14,0,0" LineHeight="20"/>
-          <TextBlock Name="ImportWarning" Style="{StaticResource Small}" Margin="0,8,0,0" Foreground="#A6403D"/>
-          <DockPanel Margin="0,14,0,0" LastChildFill="False">
+          </ScrollViewer>
+          <TextBlock Grid.Row="5" Name="ImportHint" Style="{StaticResource Small}" Margin="0,14,0,0" LineHeight="20"/>
+          <TextBlock Grid.Row="6" Name="ImportWarning" Style="{StaticResource Small}" Margin="0,8,0,0" Foreground="#A6403D"/>
+          <DockPanel Grid.Row="7" Margin="0,14,0,0" LastChildFill="False">
             <Button Name="ImportChoose" Content="重新选择" Style="{StaticResource Plain}" Padding="0,6,8,6" DockPanel.Dock="Left"/>
             <Button Name="ImportConfirm" Content="确认导入" Style="{StaticResource Primary}" Height="36" MinWidth="106" DockPanel.Dock="Right"/>
             <Button Name="ImportCancel" Content="取消" Style="{StaticResource Tool}" Height="36" Margin="0,0,10,0" DockPanel.Dock="Right"/>
           </DockPanel>
-        </StackPanel>
+        </Grid>
       </Border>
     </Grid>
   </Grid>

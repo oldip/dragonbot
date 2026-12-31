@@ -427,3 +427,49 @@ body[data-device=desktop] #styles:has(#vcOutput:not([hidden]))+.option{margin-to
 
 body[data-companion] h1{max-width:min(84vw,540px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 body[data-companion] .callName{max-width:24vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+#timingPreference{min-height:42px}
+#clockBox:disabled{opacity:1}
+#clockBox:enabled{border-color:#a99bff70;background:#9986fe19;white-space:nowrap}
+#clockBox:enabled:hover,#timingSave:hover,#timingReport:hover{background:#c5bfff26}
+#timingBadge{padding-left:9px;border-left:1px solid #c5bfff45;color:#ddd8ff}
+#timingBadge span{display:none}
+@media(min-width:960px) and (min-height:560px) and (orientation:landscape){
+  body[data-device=desktop][data-mode=active] #timingBadge span{display:inline}
+  @media(max-width:1279px){
+    body[data-device=desktop][data-mode=active]:has(#changeShot:not([hidden])):has(#vcOutput:not([hidden])) #timingBadge span{display:none}
+  }
+}
+#timingReport,#timingSave{margin:14px auto 0;border-radius:14px;background:#b5adff14}
+#timingReport{max-width:300px}
+#timingSheet{width:min(430px,94vw);max-height:86dvh;padding:20px 22px;border-radius:24px;
+  color:#f7f6ff;background:linear-gradient(155deg,#292c51,#151831 73%);border:1px solid #e1ddff38;
+  font-variant-numeric:tabular-nums;box-shadow:0 26px 90px #03051385;overscroll-behavior:contain}
+#timingSheet[open]{display:flex;flex-direction:column}
+#timingSheet::backdrop{background:#05071c9c;backdrop-filter:blur(9px)}
+.timingHead,#timingList details div{display:flex;justify-content:space-between;align-items:center}
+#timingTitle{font-size:19px;font-weight:550;margin:0}
+#timingClose{background:#f0ecff12;width:34px;height:34px;border-radius:50%;font-size:22px}
+#timingSummary{color:#dfddff;margin:12px 0 16px;font-size:14px;white-space:pre-line;line-height:1.6}
+#timingList{overflow:auto;min-height:0;overscroll-behavior:contain}
+#timingList>details{border-radius:14px;background:#e2dcff0d;border:1px solid #d3d4ff26;margin-bottom:7px;font-size:14px}
+#timingList summary{padding:11px 15px;cursor:pointer}
+#timingList summary::after{content:"";display:block;clear:both}
+#timingList summary::marker{color:#bab2ff}
+#timingList b{float:right;font-weight:600;color:#e4e1ff}
+#timingList details div{font-size:13px;color:#cdcfe8;margin:0 15px;padding:4px 0;flex-wrap:wrap;column-gap:8px}
+#timingList details div span{margin-left:auto;text-align:right}
+#timingList details div:first-of-type{padding-top:9px;border-top:1px solid #e4dcff22}
+#timingList details div:last-child{padding-bottom:13px}
+#timingNote{font-size:12px;color:#bdbfdd;margin:10px 0 0;line-height:1.65}
+@media(max-width:1535px){
+  #clockBox:enabled{display:grid;gap:0;padding:2px 10px;font-size:11px;line-height:1.35;border-radius:14px}
+  #clockBox:enabled svg{display:none}
+  #timingBadge{border:none;padding:0}
+}
+@media(max-width:400px),(max-height:740px){
+  #timingSheet{padding:14px}
+  #timingSummary{font-size:13px}
+  #timingList b{font-size:12px;line-height:1.7}
+  #timingPreference{min-height:36px}
+}

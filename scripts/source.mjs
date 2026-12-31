@@ -5,6 +5,8 @@ import {basename, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {projectRoot,silverDragon,blueWhale} from '../src/paths.mjs';
 
+// Repository metadata, never a valid manifest entry or installed file.
+export const ciWorkflow = '.github/workflows/test.yml';
 const allowedRoots = new Set([
   '.gitattributes', '.gitignore', 'README.md', 'LICENSE', 'config.example.json',
   'package.json', 'package-lock.json', '安装环境.cmd', '启动 DragonBot.cmd', '更新 DragonBot.cmd'
@@ -31,7 +33,7 @@ export function checkPath(path) {
       parts.some(p => !/^[\p{L}\p{N}_-][\p{L}\p{N}_. -]*$/u.test(p) ||
         /^(?:node_modules|local|dist|__pycache__|cache|logs|models|data|recordings)$/i.test(p)) ||
       !(assets.has(path) || path === 'src/memory/engine/BGE-LICENSE.txt' ||
-        path === 'scripts/source-files.json' || /^scripts\/setup\/(?:models\.json|asr-lock\.json|pypi-files\.json|requirements-(?:zh|ja|breeze)\.txt)$/.test(path) ||
+        path === 'voice/style-presets.json' || path === 'scripts/source-files.json' || /^scripts\/setup\/(?:models\.json|asr-lock\.json|pypi-files\.json|requirements-(?:zh|ja|breeze)\.txt)$/.test(path) ||
         /^src\/memory\/engine\/package(?:-lock)?\.json$/.test(path) ||
         /\.(?:md|mjs|js|html|css|py|ps1|xaml)$/.test(path))) {
     throw Error('不允许导出的路径 ' + path);
@@ -98,6 +100,7 @@ export function collect(root = projectRoot) {
     const listing = execFileSync(gitExecutable(root), ['ls-files', '-z', '--cached', '--others', '--exclude-standard'],
       {cwd: root, encoding: 'utf8', windowsHide: true});
     const visible = new Set(listing.split('\0').filter(Boolean));
+    visible.delete(ciWorkflow);
     for (const name of visible) if (!files.has(name)) throw Error('Git 可见但不在发布清单中，先检查 ' + name);
     for (const name of files.keys()) if (!visible.has(name)) throw Error('Git 未包含清单中的文件 ' + name);
   }

@@ -29,8 +29,8 @@ test('直接回车和 --default 无需路径，自动安装两位形象及 Sense
   const calls=[];
   await applyOptions((await answers('')).selected,{},async key=>calls.push(key));
   assert.deepEqual(calls,keys);
-  assert.deepEqual([...(await answers('D 2 3 4','')).selected.keys()],[...keys,'qwen-asr']);
-  assert.deepEqual([...(await answers('d 2 3 4','Y')).selected.keys()],[...keys,'ja','breeze','qwen-asr']);
+  assert.deepEqual([...(await answers('D 1 2 3 4','')).selected.keys()],[...keys,'qwen-asr']);
+  assert.deepEqual([...(await answers('d 3 2 4','Y')).selected.keys()],[...keys,'ja','breeze','qwen-asr']);
   assert.deepEqual([...parseArgs(['--breeze','--default','--qwen-asr']).selected.keys()],[...keys,'breeze','qwen-asr']);
   const custom=parseArgs(['--default','--memory-from','BGE','--silver','角色','Studio','--asr-from','识别']);
   assert.deepEqual(custom.selected.get('memory'),[resolve('BGE')]);
@@ -49,27 +49,45 @@ test('基础安装、检查与退出均不选组件，单选或多选仍可按�
   assert.deepEqual([...parseArgs(['--asr']).selected.keys()],['asr']);
   assert.deepEqual([...menuChoice('11').selected.keys()],['whale']);
   assert.deepEqual([...parseArgs(['--whale','--asr','--ja']).selected.keys()],['whale','asr','ja']);
-  assert.deepEqual([...menuChoice('3').selected.keys()],['breeze']);
-  assert.deepEqual([...menuChoice('10 11 3').selected.keys()],['asr','whale','breeze']);
+  assert.deepEqual([...menuChoice('1').selected.keys()],['breeze-int4']);
+  assert.deepEqual([...menuChoice('2').selected.keys()],['breeze']);
+  assert.deepEqual([...menuChoice('10 11 2').selected.keys()],['asr','whale','breeze']);
   assert.deepEqual([...menuChoice('4').selected.keys()],['qwen-asr']);
   assert.deepEqual([...menuChoice('10 4').selected.keys()],['asr','qwen-asr']);
   for(const n of ['12','13','14'])assert.throws(()=>menuChoice(n));
   assert.deepEqual([...parseArgs(['--breeze','--silver']).selected],[['breeze',[]],['silver',[]]]);
-  assert.deepEqual([...(await answers('9 3','y')).selected],[['silver',[]],['breeze',[]]]);
+  assert.deepEqual([...(await answers('9 2','y')).selected],[['silver',[]],['breeze',[]]]);
   assert.deepEqual([...(await answers('B S','安装目录','角色','Studio')).selected],[
     ['breeze',[resolve('安装目录')]],['silver',[resolve('角色'),resolve('Studio')]]]);
-  assert.throws(()=>menuChoice('3 b'));
+  assert.throws(()=>menuChoice('2 b'));
   assert.throws(()=>menuChoice('9 S'));
   assert.deepEqual(parseArgs(['--breeze','安装目录']).selected.get('breeze'),[resolve('安装目录')]);
+  assert.throws(()=>menuChoice('1 I'));
+  assert.deepEqual([...parseArgs(['--breeze-int4']).selected],[['breeze-int4',[]]]);
+  const int4=[['breeze-int4',[resolve('量化目录')]]];
+  assert.deepEqual([...parseArgs(['--breeze-int4','量化目录']).selected],int4);
+  assert.deepEqual([...(await answers('I','量化目录')).selected],int4);
 });
 test('菜单 1–4 与 1234 选择相同的四个模型，5–11 对应默认组件',async()=>{
-  const models=['zh','ja','breeze','qwen-asr'];
+  const models=['breeze-int4','breeze','ja','qwen-asr'];
   const standard=[...menuChoice('').selected.keys()];
   assert.deepEqual([...menuChoice('5 6 7 8 9 10 11').selected.keys()],standard);
   assert.deepEqual([...(await answers('1 2 3 4','Y')).selected.keys()],models);
   assert.deepEqual([...(await answers('1234','Y')).selected.keys()],models);
   assert.deepEqual([...(await answers('1234','')).selected.keys()],['qwen-asr']);
   assert.deepEqual([...(await answers('D 1234','Y')).selected.keys()],[...standard,...models]);
+});
+test('旧版参数提示迁移，菜单和命令行都不会误装其他引擎',async t=>{
+  for(const args of [['--zh'],['--default','--zh','--ja'],['--source','offline','--zh']])
+    assert.throws(()=>parseArgs(args),/--zh 已停用.*--breeze.*--ja/);
+  assert.throws(()=>menuChoice('D 123'),/编号已调整/);
+  const lines=[];
+  t.mock.method(console,'log',(...args)=>lines.push(args.join(' ')));
+  const plan=await answers('D 1234','Y');
+  assert.equal(plan.selected.has('zh'),false);
+  const int4Line=lines.findIndex(s=>/1 +中文配音.*INT4.*8 GB 及以下推荐 INT4/.test(s));
+  assert.ok(int4Line>=0&&lines.findIndex(s=>/2 +中文配音.*原版/.test(s))>int4Line);
+  assert.doesNotMatch(lines.join('\n'),/VoxCPM/i);
 });
 test('本地识别可选单个引擎或共用旧目录，单独指定 --asr-from 仍安装 SenseVoice',()=>{
   const dir=resolve('识别 模型'),plans=(...args)=>[...parseArgs(args).selected];
@@ -115,9 +133,9 @@ test('Qwen3-ASR 只共用检测器，接受模型原目录和已安装目录，�
   assert.equal(existsSync(join(bad,name)),false);
 });
 test('安装本地语音必须明确确认，拒绝只跳过语音，取消拖入路径只跳过该项',async()=>{
-  assert.deepEqual([...(await answers('5 1 2 R','','')).selected.keys()],['memory']);
-  assert.deepEqual([...(await answers('1 2','y')).selected.keys()],['zh','ja']);
-  assert.deepEqual([...(await answers('1','yes')).selected.keys()],['zh']);
+  assert.deepEqual([...(await answers('5 1 2 3 R','','')).selected.keys()],['memory']);
+  assert.deepEqual([...(await answers('2 3','y')).selected.keys()],['breeze','ja']);
+  assert.deepEqual([...(await answers('1','yes')).selected.keys()],['breeze-int4']);
   assert.deepEqual(await answers('2'),{cancel:true});
   const plan=await answers('S L R','角色','','"SDK 包.zip"','"已有 RVC"');
   assert.deepEqual([...plan.selected],[['cubism',[resolve('SDK 包.zip')]],['rvc',[resolve('已有 RVC')]]]);
@@ -230,11 +248,16 @@ test('RVC 目录不全、无模型、已有配置损坏时不改动配置',t=>{
 });
 test('中日语模型互不串用，锁文件没有本机路径，所有文件都有固定来源和摘要',t=>{
   const root=scratch(t);
-  for(const lang of ['zh','ja','breeze']){
+  for(const lang of ['zh','ja','breeze','breeze-int4']){
     const list=modelFiles(root,lang);
-    assert.equal(list.length,{zh:7,ja:13,breeze:14}[lang]);
+    assert.equal(list.length,{zh:7,ja:13,breeze:14,'breeze-int4':13}[lang]);
     assert.equal(new Set(list.map(f=>f.file)).size,list.length);
     assert.equal(new Set(list.filter(f=>f.ref).map(f=>f.ref)).size,lang==='ja'?3:0);
+    if(lang==='breeze-int4'){
+      assert.ok(list.every(f=>f.url.includes('/alimpfard/breeze-tts-2-int4/resolve/')));
+      assert.ok(list.some(f=>f.file===join(root,'BreezeTTS-2-INT4','models','breeze-tts-2-int4','quantized.safetensors')));
+      assert.equal(list.reduce((sum,f)=>sum+f.size,0),4233593874);
+    }
     if(lang==='breeze'){
       assert.ok(list.some(f=>f.file===join(root,'BreezeTTS-2','models','Breeze-TTS-2','audio_tokenizer','model.safetensors')));
       assert.equal(list.reduce((sum,f)=>sum+f.size,0),7683546524);
@@ -244,16 +267,17 @@ test('中日语模型互不串用，锁文件没有本机路径，所有文件�
       assert.match(record.hash,/^[a-f0-9]{64}$/);
       assert(record.size>0);
       assert.equal(record.url.includes('BreezeBlue/Breeze-TTS-2'),lang==='breeze');
-      assert(relative(root,record.file).startsWith({zh:'models',ja:'cache',breeze:'BreezeTTS-2'}[lang]));
+      assert(relative(root,record.file).startsWith({zh:'models',ja:'cache',breeze:'BreezeTTS-2','breeze-int4':'BreezeTTS-2-INT4'}[lang]));
     }
-    const lock=readFileSync(new URL('../../scripts/setup/requirements-'+lang+'.txt',import.meta.url),'utf8').trim().split(/\r?\n/);
+    const lock=readFileSync(new URL('../../scripts/setup/requirements-'+(lang==='breeze-int4'?'breeze':lang)+'.txt',import.meta.url),'utf8').trim().split(/\r?\n/);
     for(const pin of lock)assert.match(pin,/^[\w.-]+(?:==[\w.+-]+| @ https:\/\/download-r2\.pytorch\.org\/whl\/cu130\/[^ ]+) --hash=sha256:[a-f0-9]{64}$/);
     assert(lock.some(l=>l.startsWith('torch @ '))&&lock.some(l=>l.startsWith('transformers==')));
   }
 });
 test('中文安装检查识别内置大肥鱼，同名 ID 的用户声线优先且保持原样',t=>{
   const local=scratch(t),home=join(local,'tts'),config=join(local,'config.json');
-  for(const name of ['VoxCPM/.venv/Scripts/python.exe','VoxCPM/src/voxcpm/__init__.py','models/VoxCPM2/config.json'])
+  for(const name of ['VoxCPM/.venv/Scripts/python.exe','VoxCPM/src/voxcpm/__init__.py','models/VoxCPM2/config.json',
+    'models/VoxCPM2/model.safetensors','models/VoxCPM2/audiovae.pth'])
     put(join(home,name));
   assert.match(chineseVoiceStatus(readVoicePaths(local)),/大肥鱼.*中文/);
   assert.equal(referenceFor('whale',readVoicePaths(local)).ttsModels.zh,'voxcpm');

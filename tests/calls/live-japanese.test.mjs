@@ -320,6 +320,91 @@ test('a slow translation never replaces an unacknowledged sound packet or a newe
   late.resolve({out:'第二个。'});await tick();assert.equal(c.version,v);await read('listening');
 });
 
+function streamedJapanese(t,options={}){
+  const jobs=[];
+  const voice={model:'fixture-stream',close(){},
+    stream(line,tone,signal,push){
+      const job={line,tone,signal,push,...Promise.withResolvers()};
+      jobs.push(job);
+      signal.addEventListener('abort',()=>job.reject(Error('cancelled')),{once:true});
+      return job.promise;
+    }};
+  const state=make(t,{voice,streaming:true,...options});
+  state.c.start();
+  return {...state,jobs};
+}
+
+test('Japanese whole-clip playback stays available with a stream-capable voice',async t=>{
+  const voice={model:'fixture-stream',close(){},stream(){assert.fail('stream disabled');},async speak(){return clip;}};
+  const {c,read}=make(t,{voice,streaming:false});
+  c.start();spoken(c,1,'ただいま。');
+  const packet=await read();
+  assert.equal(packet.sound,clip.sound);assert.equal(packet.zh,'译文 ただいま。');ack(c,packet);
+});
+
+test('Japanese PCM starts before translation and preserves the audio cursor across a late subtitle',async t=>{
+  const late=Promise.withResolvers();
+  const {c,jobs}=streamedJapanese(t,{translate:()=>late.promise,captionGrace:5000});
+  hear(c,1,'好点了吗？');spoken(c,2,'大丈夫だよ。');
+  assert.equal(jobs[0].line,'大丈夫だよ。');assert.equal(jobs[0].tone,'soft');
+  jobs[0].push('AAA=');
+  const first=await c.poll(0),{id}=first.value;
+  assert.equal(first.value.type,'pcm');assert.equal(first.value.done,false);
+  assert.equal(first.value.zh,'大丈夫だよ。');
+  late.resolve({out:'我没事了。'});await tick();
+  assert.equal(c.version,first.seq);
+  assert.ok(c.control({action:'began',id}));
+  assert.ok(!c.control({action:'played',id}));
+  jobs[0].push('AQI=');jobs[0].resolve({duration:500});await tick();
+  assert.ok(first.current());
+  const sub=await c.poll(first.seq);
+  assert.deepEqual(sub.value,{type:'subtitle',id,zh:'我没事了。'});
+  const tail=await c.poll(sub.seq);
+  assert.deepEqual(tail.value,{type:'pcm',id,offset:1,chunks:['AQI='],done:true});
+  assert.deepEqual(c.resume(),[]);
+  assert.ok(c.control({action:'played',id}));
+  assert.deepEqual(c.resume(),[{user:'好点了吗？',assistant:'我没事了。'}]);
+});
+
+test('Japanese PCM waits for required translation and picks up prefetched captions before playback',async t=>{
+  const required=Promise.withResolvers(),next=Promise.withResolvers();
+  const {c,jobs}=streamedJapanese(t,{translate:(s,opts)=>opts.needJapanese?required.promise:next.promise});
+  hear(c,1,'什么颜色？');spoken(c,2,'蓝色。きれいだね。');
+  await tick();assert.equal(jobs.length,0);
+  required.resolve({ja:'青いよ。',out:'蓝色。'});await tick();
+  assert.equal(jobs[0].line,'青いよ。');
+  jobs[0].push('AAA=');jobs[0].resolve({duration:250});await tick();
+  const first=await c.poll(0);assert.equal(first.value.zh,'蓝色。');
+  assert.equal(jobs[1].line,'きれいだね。');
+  jobs[1].push('AQI=');jobs[1].resolve({duration:250});
+  next.resolve({out:'真漂亮。'});await tick();
+  assert.equal(c.version,first.seq);
+  ack(c,first.value);
+  const second=await c.poll(first.seq);
+  assert.equal(second.value.type,'pcm');assert.equal(second.value.zh,'真漂亮。');
+  assert.equal(second.value.done,true);ack(c,second.value);
+  assert.deepEqual(c.resume(),[{user:'什么颜色？',assistant:'蓝色。真漂亮。'}]);
+});
+
+test('Japanese PCM drops late speech and translation on interruption, skipping cancels one clip only',async t=>{
+  const late=Promise.withResolvers();
+  const {c,jobs}=streamedJapanese(t,{translate:()=>late.promise});
+  hear(c,1,'继续');spoken(c,2,'聞こえる？');
+  jobs[0].push('AAA=');const old=await c.poll(0);
+  assert.ok(c.control({action:'began',id:old.value.id}));
+  hear(c,3,'停一下');
+  assert.ok(jobs[0].signal.aborted);assert.ok(!old.current());
+  jobs[0].push('AQI=');late.resolve({out:'听得到吗？'});await tick();
+  assert.equal((await c.poll(old.seq)).value.type,'listening');
+  assert.ok(!c.control({action:'played',id:old.value.id}));
+  spoken(c,4,'うん。ちょっと待つね。');
+  jobs[1].push('AAA=');const one=await c.poll(0);
+  assert.ok(c.control({action:'skipped',id:one.value.id}));await tick();
+  assert.ok(jobs[1].signal.aborted);assert.ok(!jobs[2].signal.aborted);
+  assert.equal(jobs[2].line,'ちょっと待つね。');
+  assert.deepEqual(c.resume(),[]);
+});
+
 test('language drift is translated into Japanese, caption failure preserves valid spoken Japanese',async t=>{
   const {c,read,lines,translations}=make(t);
   c.start();spoken(c,0,'蓝色。');

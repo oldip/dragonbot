@@ -36,7 +36,11 @@ export async function proxyAction({action,proxy:input,target='subscription'},{ro
     if(target==='api')return checkApi(proxy,system);
     if(target!=='subscription')return {ok:false,reason:'invalid'};
   }
-  const route=await resolveProxy(proxy,cleanEnvironment(),system,action==='proxyTest'?target:undefined);
+  const client=action==='proxyTest'?new CodexSession({find,launch,root}):null;
+  let remote;
+  try{remote=client?.remote;}catch{return {ok:false,reason:'connection'};}
+  const route=remote?{source:'ssh'}:
+    await resolveProxy(proxy,cleanEnvironment(),system,action==='proxyTest'?target:undefined);
   const {source}=route;
   if(action==='proxySave'){
     try{saveProxy(proxy,root);}catch{return {ok:false,reason:'storage'};}
@@ -47,7 +51,7 @@ export async function proxyAction({action,proxy:input,target='subscription'},{ro
   // work. Use the same isolated turn as a subscription call, without history.
   const start=performance.now();
   try{
-    const client=new CodexSession({find,launch,proxyRoute:route});
+    client.proxyRoute=route;
     await subscriptionText({input:'请只回复 OK'},{client,timeout:18500});
     return {ok:true,proxy,source,ms:Math.round(performance.now()-start)};
   }catch(error){

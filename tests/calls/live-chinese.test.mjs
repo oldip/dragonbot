@@ -78,6 +78,173 @@ test('Mandarin starts with a full clause, pre-renders the next and remembers onl
   c.listen(fragment(6,'刚才的别记'));assert.deepEqual(c.resume(),[{user:'帮我盯着',assistant:m.zh+second.zh}]);
 });
 
+// Hold the tail until the test explicitly completes the worker request.
+function streamingCall(t,direct=true,extra={},dynamicTone=false,model='breeze'){
+  const jobs=[];
+  const voice={model,dynamicTone,ready:Promise.resolve(audio),close(){},
+    stream(line,tone,signal,push){
+      const job={line,tone,signal,push,...Promise.withResolvers()};
+      jobs.push(job);
+      signal.addEventListener('abort',()=>job.reject(Error('cancelled')),{once:true});
+      push(Buffer.alloc(12000,jobs.length).toString('base64'));
+      return job.promise;
+    }};
+  const state=local(t,{streaming:true,voice,...extra},direct);
+  state.c.start();
+  return {...state,jobs};
+}
+
+for(const model of ['breeze','breeze-int4'])
+test(model+' uses only a timely matching Live expression for Mandarin PCM, without changing what is remembered',async t=>{
+  const {c,jobs,read}=streamingCall(t,true,{reactions:true},true,model);
+  const choose=(n,expression)=>{
+    const answers=Object.entries({expression,intensity:'medium',gesture:'none'})
+      .map(([name,choice])=>({type:'choice',name,choice}));
+    c.decision({type:'decision.event',source_event_id:'e'+n,source_event_type:'session.output_transcript.delta',
+      event:{type:'decision.completed',decision:{answers}}},
+      {expression:['amused','surprised','concerned'],gesture:['none']});
+  };
+  c.listen(fragment(1,'今天怎么啦？'));
+  c.output(fragment(2,'今天'));
+  choose(2,'amused');
+  c.output(fragment(3,'想吃两碗饭！'));
+  const one=await read('pcm');
+  assert.equal(one.toneCue,'e2');assert.equal(one.tone,'tease');
+  assert.equal(one.zh,'今天想吃两碗饭！');
+  assert.equal(jobs[0].tone,'tease');assert.equal(jobs[0].line,one.zh);
+  choose(3,'concerned');
+  c.output(fragment(4,'你呢？'));
+  jobs[0].resolve({duration:250});await tick();ack(c,one);
+  const two=await read('pcm');
+  assert.equal(jobs[1].tone,'warm');assert.equal(two.toneCue,undefined);
+  jobs[1].resolve({duration:250});await tick();ack(c,two);
+  assert.deepEqual(c.resume(),[{user:'今天怎么啦？',assistant:'今天想吃两碗饭！你呢？'}]);
+  assert.equal(streamingCall(t,true,{reactions:true}).c.decision,undefined);
+});
+
+test('direct Mandarin can choose an immediate local tone in whole-clip calls without reactions or memory',async t=>{
+  const got=[];
+  const {c,read}=local(t,{remember:false,voice:{model:'breeze',dynamicTone:true,close(){},
+    async speak(line,tone){got.push([line,tone]);return audio;}}});
+  c.start();assert.equal(c.decision,undefined);
+  for(const [n,[line,tone]] of [['晚安啦。','quiet'],['回来了呀。','warm'],['才没有呢！','tease'],
+    ['好耶！','bright'],['辛苦了。','soft']].entries()){
+    c.output(fragment(n+1,line));const packet=await read();
+    assert.equal(packet.zh,line);assert.deepEqual(got[n],[line,tone]);ack(c,packet);
+  }
+  assert.deepEqual(c.resume(),[]);
+});
+
+test('Mandarin PCM plays a prefix, prefetches one clip and commits each finished sentence once',async t=>{
+  const {c,jobs}=streamingCall(t);
+  c.listen(fragment(1,'看到了吗？'));
+  c.output(fragment(2,'看到了。是蓝色的。真漂亮。'));
+  const first=await c.poll(0);
+  assert.equal(first.value.type,'pcm');
+  assert.equal(first.value.zh,'看到了。');
+  assert.equal(first.value.done,false);
+  assert.equal(jobs.length,1);
+  const id=first.value.id;
+  assert.ok(c.control({action:'began',id}));
+  assert.ok(!c.control({action:'played',id}));
+  const pending=c.poll(first.seq);
+  jobs[0].push('AQI=');
+  const second=await pending;
+  jobs[0].push('AwQ=');
+  assert.ok(second.current()); // a later append must not invalidate a prefix being sealed
+  assert.deepEqual(second.value,{type:'pcm',id,offset:1,chunks:['AQI='],done:false});
+  jobs[0].resolve({duration:250});await tick();
+  assert.deepEqual(jobs.map(j=>j.line),['看到了。','是蓝色的。']);
+  const retry=await c.poll(first.seq);
+  assert.deepEqual(retry.value,{type:'pcm',id,offset:1,chunks:['AQI=','AwQ='],done:true});
+  assert.equal(retry.seq,c.version);
+  assert.deepEqual(c.resume(),[]);
+  const waiting=c.poll(retry.seq);
+  assert.ok(c.control({action:'played',id}));
+  assert.ok(!second.current());
+  assert.ok(!c.control({action:'played',id}));
+  const next=await waiting;
+  assert.equal(next.value.type,'pcm');
+  assert.equal(next.value.zh,jobs[1].line);
+  jobs[1].resolve({duration:250});await tick();
+  assert.equal(jobs.length,3);
+  const tail=await c.poll(next.seq);
+  assert.deepEqual(tail.value,{type:'pcm',id:next.value.id,offset:1,chunks:[],done:true});
+  assert.ok(!c.control({action:'played',id:next.value.id}));
+  ack(c,next.value);
+  assert.deepEqual(c.resume(),[{user:'看到了吗？',assistant:'看到了。是蓝色的。'}]);
+});
+
+test('PCM interruption discards in-flight polls and prefetch, a local skip preserves the following clip',async t=>{
+  const {c,jobs}=streamingCall(t);
+  c.listen(fragment(1,'讲讲吧'));c.output(fragment(2,'第一句。第二句。'));
+  const first=await c.poll(0);
+  jobs[0].resolve({duration:250});await tick();
+  assert.equal(jobs.length,2);
+  c.listen(fragment(3,'停下'));
+  assert.ok(!first.current()&&jobs[1].signal.aborted);
+  jobs[1].push('AwQ=');
+  assert.equal((await c.poll(first.seq)).value.type,'listening');
+  assert.ok(!c.control({action:'played',id:first.value.id}));
+  c.output(fragment(4,'好的。这句继续。'));await tick();
+  const m=(await c.poll(0)).value;
+  assert.equal(m.zh,'好的。');
+  assert.ok(c.control({action:'skipped',id:m.id}));
+  await tick();
+  assert.ok(jobs[2].signal.aborted&&!jobs[3].signal.aborted);
+  assert.equal((await c.poll(0)).value.zh,'这句继续。');
+  assert.deepEqual(c.resume(),[]);
+});
+
+test('a failed PCM prefetch never leaks its partial audio or replaces the playing clip',async t=>{
+  const {c,jobs}=streamingCall(t);
+  c.listen(fragment(1,'继续'));c.output(fragment(2,'第一句。第二句。第三句。'));
+  jobs[0].resolve({duration:250});await tick();
+  const first=await c.poll(0);
+  jobs[1].reject(Error('prefetch failed'));await tick();
+  assert.ok(first.current());
+  ack(c,first.value);await tick();
+  const third=await c.poll(first.seq);
+  assert.equal(third.value.zh,'第三句。');
+  assert.equal(third.value.offset,0);
+  assert.deepEqual(c.resume(),[{user:'继续',assistant:'第一句。'}]);
+});
+
+test('failed PCM cannot claim a complete reply, including in ordinary Chinese and local ASR',async t=>{
+  for(const direct of [true,false]){
+    const {c,jobs,read}=streamingCall(t,direct);
+    if(!direct)ack(c,await read());
+    c.listen(fragment(1,'什么颜色？'));
+    if(direct)c.output(fragment(2,'红色的呀。'));
+    const {id}=await read('pcm');
+    assert.ok(c.control({action:'began',id}));
+    jobs[0].reject(Error('worker failed'));
+    assert.equal((await read('error')).kind,'voice');
+    assert.equal(c.control({action:'played',id}),false);
+    assert.deepEqual(c.resume(),[]);
+  }
+  for(const localAsr of [false,true]){
+    const heard=[];
+    const {c,jobs,read}=streamingCall(t,false,localAsr?{sight:{speech:(side,s)=>heard.push([side,s])}}:{});
+    ack(c,await read());
+    c.listen(fragment(1,'什么颜色？'));
+    const m=await read('pcm');
+    assert.equal(m.tone,'tease');
+    assert.equal(jobs[0].tone,'tease');
+    assert.ok(!c.control({action:'played',id:m.id}));
+    jobs[0].resolve({duration:250});await tick();
+    assert.ok(!c.control({action:'played',id:m.id}));
+    ack(c,m);
+    assert.deepEqual(c.resume(),[{user:'什么颜色？',assistant:m.zh}]);
+    if(localAsr)assert.deepEqual(heard,[['user','什么颜色？'],['assistant',m.zh]]);
+    c.listen(fragment(3,'再说一遍？'));
+    const next=await read('pcm');
+    assert.ok(c.control({action:'skipped',id:next.id}));
+    assert.ok(jobs[1].signal.aborted);
+    assert.equal(c.resume().length,1);
+  }
+});
+
 test('local Chinese normalizes punctuation for the chosen voice and preserves numbers',()=>{
   assert.equal(mandarinLine('等等, 金币被拿走了!'),'等等，金币被拿走了！');
   assert.equal(mandarinLine('还有12,345.67枚, 对吧?'),'还有12,345.67枚，对吧？');

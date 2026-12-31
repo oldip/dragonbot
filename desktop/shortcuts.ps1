@@ -4,14 +4,76 @@ function Get-DragonLauncher {
     if(![IO.File]::Exists($launch) -or ([IO.File]::GetAttributes($launch) -band [IO.FileAttributes]::ReparsePoint)){
         throw 'Missing launcher'
     }
-    return $launch
+    # Windows Shell expands 8.3 aliases (for example, a shortened TEMP).
+    # Compare the same absolute spelling when verifying the saved launcher.
+    return [IO.Path]::GetFullPath($launch)
+}
+# WScript.Shell can lose characters outside the Windows ANSI code page.
+# Load the Unicode shell interface only when a shortcut must be read/written.
+function New-DragonShellLink {
+    if(!('DragonBot.ShellLink' -as [type])){
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+
+namespace DragonBot {
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLinkObject {}
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, IntPtr findData, uint flags);
+        void GetIDList(out IntPtr list);
+        void SetIDList(IntPtr list);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int size);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int size);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string dir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int size);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string args);
+        void GetHotkey(out short key);
+        void SetHotkey(short key);
+        void GetShowCmd(out int cmd);
+        void SetShowCmd(int cmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int size, out int index);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+        void Resolve(IntPtr hwnd, uint flags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+    public sealed class ShellLink : IDisposable {
+        readonly IShellLinkW link = (IShellLinkW)new ShellLinkObject();
+        public void Dispose() { Marshal.ReleaseComObject(link); }
+        public string[] Read(string file) {
+            ((IPersistFile)link).Load(file, 0);
+            var path = new StringBuilder(32768);
+            var args = new StringBuilder(32768);
+            link.GetPath(path, path.Capacity, IntPtr.Zero, 4); // SLGP_RAWPATH, no interactive resolution
+            link.GetArguments(args, args.Capacity);
+            return new[]{path.ToString(),args.ToString()};
+        }
+        public void Save(string file,string target,string args,string icon,string description) {
+            link.SetPath(target);
+            link.SetWorkingDirectory(System.IO.Path.GetDirectoryName(target));
+            link.SetArguments(args);
+            link.SetIconLocation(icon,0);
+            link.SetDescription(description);
+            link.SetShowCmd(7);
+            ((IPersistFile)link).Save(file,true);
+        }
+    }
+}
+'@
+    }
+    return [DragonBot.ShellLink]::new()
 }
 function Get-DragonShortcut([string]$path) {
     if(![IO.File]::Exists($path)){return $null}
     if(([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint)){throw 'Conflict'}
-    $shell=New-Object -ComObject WScript.Shell
-    $entry=$shell.CreateShortcut($path)
-    return [pscustomobject]@{target=$entry.TargetPath;args=[string]$entry.Arguments;path=$path}
+    $link=New-DragonShellLink
+    try{$entry=$link.Read($path)}finally{$link.Dispose()}
+    return [pscustomobject]@{target=$entry[0];args=$entry[1];path=$path}
 }
 function New-DragonShortcut([string]$path,[string]$launch,[bool]$background=$false) {
     if(![IO.File]::Exists($launch) -or [IO.Path]::GetFileName($launch) -ne '启动 DragonBot.cmd' -or
@@ -19,17 +81,12 @@ function New-DragonShortcut([string]$path,[string]$launch,[bool]$background=$fal
     $folder=[IO.Path]::GetDirectoryName($path)
     $temp=Join-Path $folder ('.dragonbot-'+[guid]::NewGuid().ToString('N')+'.lnk')
     try{
-        $shell=New-Object -ComObject WScript.Shell
-        $shortcut=$shell.CreateShortcut($temp)
-        $shortcut.TargetPath=$launch
-        $shortcut.WorkingDirectory=[IO.Path]::GetDirectoryName($launch)
-        $shortcut.Arguments=if($background){'--background'}else{''}
-        $shortcut.IconLocation=$iconPath+',0'
-        $shortcut.Description=if($background){'登录 Windows 后在系统托盘运行 DragonBot'}else{'打开 DragonBot'}
-        $shortcut.WindowStyle=7
-        $shortcut.Save()
+        $arguments=if($background){'--background'}else{''}
+        $description=if($background){'登录 Windows 后在系统托盘运行 DragonBot'}else{'打开 DragonBot'}
+        $link=New-DragonShellLink
+        try{$link.Save($temp,$launch,$arguments,$iconPath,$description)}finally{$link.Dispose()}
         $saved=Get-DragonShortcut $temp
-        if($saved.target -ne $launch -or $saved.args -ne $shortcut.Arguments){throw 'Shortcut verification'}
+        if($saved.target -ne $launch -or $saved.args -ne $arguments){throw 'Shortcut verification'}
         [IO.File]::Move($temp,$path)
     }finally{
         if([IO.File]::Exists($temp)){[IO.File]::Delete($temp)}

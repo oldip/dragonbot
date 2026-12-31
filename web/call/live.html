@@ -21,7 +21,9 @@
   <script defer src="/scene.js"></script>
   <script defer src="/topics.js"></script>
   <script defer src="/voice-stream.js"></script>
+  <script defer src="/breeze.js"></script>
   <script defer src="/local-mic.js"></script>
+  <script defer src="/timing.js"></script>
   <script defer src="/phone.js"></script>
 </head>
 <body data-mode="checking">
@@ -51,7 +53,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 14.6 9.4 22 12 14.6 14.6 12 22 9.4 14.6 2 12 9.4 9.4Z"/></svg>形象
       </button>
       <button id="record" type="button" aria-haspopup="dialog" hidden><i aria-hidden="true"></i><span id="recordLabel">录制</span></button>
-      <div class="time" id="clockBox" hidden><svg><use href="#clock"/></svg><span id="clockText"></span></div>
+      <button type="button" class="time" id="clockBox" disabled hidden><svg><use href="#clock"/></svg><span id="clockText"></span><span id="timingBadge" hidden></span></button>
       <button id="fullScreen" type="button" aria-label="进入全屏" title="进入全屏" aria-pressed="false" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></svg>
@@ -131,6 +133,11 @@
           <input id="autoRecord" type="checkbox" role="switch" autocomplete="off" aria-description="只对本次通话生效。录制文件保留在当前设备，结束后请手动保存。">
           <span class="toggle"></span>
         </label>
+        <label class="option preference" id="timingPreference" hidden>
+          <span class="setting"><svg aria-hidden="true"><use href="#clock"/></svg><span>性能计时</span></span>
+          <input id="callTiming" type="checkbox" role="switch" autocomplete="off" aria-label="性能计时" aria-description="仅本次通话生效。接通后点计时器，查看每轮转写和出声的耗时。">
+          <span class="toggle"></span>
+        </label>
         <p id="backgroundHint">切到后台会继续通话，手机系统可能暂停镜头或录制。</p>
         <div id="callActions">
           <button id="start" class="primary" aria-describedby="backgroundHint"><svg aria-hidden="true"><use id="startIcon" href="#phone"/></svg><span id="startLabel">语音接听</span></button>
@@ -150,10 +157,20 @@
         </div>
         <p id="liveNote" class="note"></p>
       </div>
-      <div id="after" hidden><p id="advice">回 QQ 发「打个电话」，就能重新找我。</p></div>
+      <div id="after" hidden><p id="advice">回 QQ 发「打个电话」，就能重新找我。</p>
+        <button type="button" id="timingReport" class="light" hidden>查看性能计时</button>
+      </div>
       <noscript>请在手机浏览器打开并启用 JavaScript。</noscript>
     </section>
   </main>
+  <dialog id="timingSheet" aria-labelledby="timingTitle">
+    <div class="timingHead"><h2 id="timingTitle">性能计时</h2>
+      <button type="button" id="timingClose" aria-label="关闭性能计时面板" autofocus>×</button></div>
+    <div id="timingSummary" aria-live="polite"></div>
+    <div id="timingList"></div>
+    <p id="timingNote"></p>
+    <button type="button" id="timingSave" class="light" hidden>导出计时表 CSV</button>
+  </dialog>
   <dialog id="appearanceSheet" aria-labelledby="appearanceTitle">
     <section>
       <h2 id="appearanceTitle">通话形象</h2>

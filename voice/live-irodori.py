@@ -7,13 +7,15 @@ root=Path(sys.argv[1]).resolve()
 project=root/'Irodori-TTS'
 ffmpeg=os.environ.get('ASTRA_FFMPEG','')
 protocol=sys.stdout.buffer
-style={
-    'quiet': ('gentle, breathy','夜更け、すぐそばの大切な人に静かに話しかける。息の混じった透明感のある声で、言葉の最後だけそっと微笑む。'),
-    'warm': ('tender, breathy','隣にいる親しい人に心から優しく語りかける。静かで自然なテンポ。小さな笑みがこぼれる。'),
-    'tease': ('playful, teasing','ほんの少し得意げに、照れ隠しで相手をからかう。静かな声で、語尾にだけ笑みを含ませる。'),
-    'bright': ('cheerful, smiling tone','小さな発見に思わず声が弾む。大げさにせず、親しげに伝える。'),
-    'soft': ('gentle, reassuring','少し心配しながら、柔らかくゆっくり寄り添って、安心させるように。'),
+captions=json.loads(Path(__file__).with_name('style-presets.json').read_text(encoding='utf-8'))['ja']['tones']
+legacy_tags={
+    'quiet': 'gentle, breathy',
+    'warm': 'tender, breathy',
+    'tease': 'playful, teasing',
+    'bright': 'cheerful, smiling tone',
+    'soft': 'gentle, reassuring',
 }
+style={tone:(tag,captions[tone]) for tone,tag in legacy_tags.items()}
 
 goodnight=re.compile(r'お(?:やす|休)み(?=なさい|なよ|[ねよっー～〜]|[^\w]|$)|(?:いい|良い|よい)(?:夢|ゆめ)(?:を(?=[^\w]|$)|を?(?:見て|みて))')
 
@@ -31,6 +33,39 @@ def delivery(voice_id,text,tone):
         elif tone=='soft':
             tag=style['warm'][0]  # Keep the reassuring style caption.
     return text,tag,how
+
+def read_voice_style(stream):
+    """Old workers start with a greeting and have no setup packet."""
+    if os.environ.pop('ASTRA_VOICE_STYLE', '') != '1':
+        return None
+    line = stream.readline(32768)
+    if not line.endswith(b'\n'):
+        raise ValueError('style')
+    packet = json.loads(line)
+    config = packet.get('style') if isinstance(packet, dict) else None
+    if not isinstance(config, dict):
+        raise ValueError('style')
+    prompt = config.get('prompt', '')
+    dynamic = config.get('dynamic', False)
+    tones = config.get('tones', {})
+    if (not isinstance(prompt, str) or len(prompt) > 240 or not isinstance(dynamic, bool)
+            or not isinstance(tones, dict)
+            or any(k not in style or not isinstance(v, str) or len(v) > 160 for k, v in tones.items())):
+        raise ValueError('style')
+    return prompt.strip(), {k: v.strip() for k, v in tones.items()} if dynamic else {}
+
+
+def speech_inputs(voice_id, text, tone, custom):
+    if custom is not None:
+        # Only the caption controls delivery. Even an empty custom style must
+        # bypass the old breath cues, inline tags and Iro's goodnight rewrite.
+        prompt, tones = custom
+        caption = tones.get(tone) if isinstance(tone, str) else None
+        return text, caption or prompt or None
+    text, tag, how = delivery(voice_id, text, tone)
+    words = re.sub(r'([？。！!?])(?=.{8,})', r'\1[soft inhalation]', text, count=1) if len(text) >= 24 else text
+    return f'<soft>[{tag}]{words}</soft>', how
+
 
 def emit(**values):
     protocol.write(json.dumps(values,ensure_ascii=True,separators=(',',':')).encode('ascii')+b'\n')
@@ -100,6 +135,7 @@ def start():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tts_runtime
     ref=tts_runtime.setup(root)
+    custom=read_voice_style(sys.stdin.buffer)
     os.chdir(project)
     sys.path.insert(0,str(project))
     import numpy as np, soundfile as sf, torch
@@ -133,9 +169,7 @@ def start():
 
     def synth(text,tone,wave_only=False):
         if not isinstance(text,str) or not 1<=len(text)<=110 or re.search(r'[\[\]<>\\\x00-\x1f]',text):raise ValueError('text')
-        text,tag,how=delivery(ref.stem,text,tone)
-        words=re.sub(r'([？。！!?])(?=.{8,})',r'\1[soft inhalation]',text,count=1) if len(text)>=24 else text
-        line=f'<soft>[{tag}]{words}</soft>'
+        line,how=speech_inputs(ref.stem,text,tone,custom)
         req=SamplingRequest(text=line,style_caption=how,ref_wav=str(ref),num_steps=40,
                             duration_scale=0.95,seed=2406,max_seconds=23.0)
         result, accelerated = runtime.synthesize(req)

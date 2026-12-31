@@ -1,5 +1,5 @@
 import {maxPcm,defaultSenseLanguage} from './local-asr.mjs';
-import {openAsrEngine} from './local-asr-runtime.mjs';
+import {callTranscript,openAsrEngine} from './local-asr-runtime.mjs';
 import {speechSamples} from './local-asr-gate.mjs';
 
 if(!process.send)throw Error('ASR requires a private pipe');
@@ -20,7 +20,7 @@ function recognize(pcm){
     const stream=recognizer.createStream();
     stream.acceptWaveform({sampleRate,samples:speech});
     recognizer.decode(stream);
-    return recognizer.getResult(stream).text.replace(/<\|[^|]*\|>/gu,'').trim().slice(0,1300).toWellFormed();
+    return callTranscript(process.argv[2],recognizer.getResult(stream).text);
   }finally{samples.fill(0);}
 }
 process.on('message',pcm=>process.send({text:recognize(pcm)}));

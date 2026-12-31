@@ -10,14 +10,15 @@ function plain(text,max){
 export function voiceLine(reply,language='ja'){
   const {out,ja,tone,more}=reply;
   if(more?.length||!plain(out,90)||!/[\p{L}\p{N}]/u.test(out))return null;
+  const delivery=['quiet','warm','tease','bright','soft'].includes(tone)?tone:undefined;
   if(language==='zh'){
     // Never ask for or read a second transcript in Mandarin. Caption,
     // memory and the input to local speech all use the same original reply.
     if(reply.speak!==true||!/\p{Script=Han}/u.test(out)||/[ぁ-んァ-ヿ*_]|~~/u.test(out))return null;
-    return {text:out.trim(),tone:'warm'};
+    return {text:out.trim(),tone:delivery};
   }
   if(language!=='ja'||!plain(ja,110)||!/[ぁ-んァ-ヿ]/u.test(ja))return null;
-  return {text:ja.trim(),tone:['quiet','tease','bright','soft'].includes(tone)?tone:'warm'};
+  return {text:ja.trim(),tone:delivery??'warm'};
 }
 
 // A companion has one resident QQ speaker. Calls pause QQ synthesis, but
@@ -106,15 +107,19 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
       if(worker!==active)active.close();
     }
     signal.addEventListener('abort',close,{once:true});
+    async function speech(text,tone,cancel,onChunk){
+      const stop=cancel?AbortSignal.any([scope.signal,cancel]):scope.signal;
+      stop.throwIfAborted();
+      const clip=await (onChunk?active.stream(text,tone,stop,pcm=>{
+        if(!stop.aborted)onChunk(pcm);
+      }):active.speak(text,tone,stop));
+      stop.throwIfAborted();
+      return clip;
+    }
     return lease={
-      model:active.model,ready:active.ready,close,get closed(){return scope.signal.aborted||active.closed;},
-      async speak(text,tone,cancel){
-        const stop=cancel?AbortSignal.any([scope.signal,cancel]):scope.signal;
-        stop.throwIfAborted();
-        const clip=await active.speak(text,tone,stop);
-        stop.throwIfAborted();
-        return clip;
-      }
+      model:active.model,dynamicTone:active.dynamicTone,ready:active.ready,close,get closed(){return scope.signal.aborted||active.closed;},
+      get stream(){return active.stream?speech:undefined;},
+      speak(text,tone,cancel){return speech(text,tone,cancel);}
     };
   }
   // This path reads only the fixed local warm-up greeting. There is no
@@ -185,5 +190,6 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
     if(changed(selected,selectedLanguage))release();
   }
   return {supports,select,prepare,call,borrow,audition,cancelAudition,refresh,get phase(){return phase;},
+    get dynamicTone(){return worker?.dynamicTone===true&&!worker.closed;},
     close(){cancelAudition(false);lease?.close();select(null);}};
 }

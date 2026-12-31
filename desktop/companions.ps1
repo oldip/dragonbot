@@ -1055,13 +1055,16 @@ function Receive-CompanionEvent($slot,$item){
         'memoryResult' {if($selected){Receive-State $item};return}
         'avatarStudio' {if($selected){Receive-State $item};return}
         'preferenceError' {if($selected){Receive-State $item};return}
+        'inviteDeclined' {$slot.pendingCall=$false;return}
         'desktopDeclined' {
+            $slot.pendingCall=$false
             if($item.wake){Receive-PetCall $slot $item;return}
             if($selected){Receive-State $item};return
         }
         'callMenu' {$slot.menu=$item}
         'rvcMenu' {if($slot.menu){$slot.menu.rvc=$item.rvc}}
         'liveStatus' {
+            $slot.pendingCall=$false
             $slot.live=$item
             if($item.wake){Receive-PetCall $slot $item}
             if($item.desktop -and $item.localUrl){
@@ -1083,7 +1086,7 @@ function Receive-CompanionEvent($slot,$item){
             if($null -ne $item.calls){$slot.report=$item}
             $slot.phase=$type
             $slot.last=$item
-            if($type -in $script:needsConnection){$slot.sources=$null;$slot.report=$null}
+            if($type -in $script:needsConnection){$slot.sources=$null;$slot.report=$null;$slot.pendingCall=$false}
         }
     }
     if($item.qqState -eq 'online'){$slot.groupOffline=$false}

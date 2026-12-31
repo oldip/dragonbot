@@ -6,14 +6,14 @@ import os
 import re
 import zipfile
 
-from payload import PRIVATE, components
+from payload import ENGINES, PRIVATE, components
 
 ROOT = 'DragonBot/'
 FULL = 'DragonBot-Win64-Portable.zip'
 LITE = 'DragonBot-Win64-Portable-Lite.zip'
 BUFFER = 4 * 1024 * 1024
 RESERVED = re.compile(r'^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', re.I)
-PUBLIC_CA = re.compile(r'app/local/tts/lib/[vib]/(?:certifi/cacert|grpc/_cython/_credentials/roots)\.pem')
+PUBLIC_CA = re.compile(r'app/local/tts/lib/[ib]/(?:certifi/cacert|grpc/_cython/_credentials/roots)\.pem')
 # The pinned upstream huggingface_hub 0.36.2 wheel contains a Windows
 # example in the scan-cache help text. Only accept the exact upstream file.
 EXAMPLE_DIGEST = '810961059816914cc7e30ac8627be057b080e02eebbd5d92b98d31d89081ee0d'
@@ -101,9 +101,9 @@ def model_hashes(stage):
     expected = {}
     for rec in records:
         repo = rec['repo']
-        if repo == 'openbmb/VoxCPM2':
-            sub = 'models/VoxCPM2'
-        elif repo == 'BreezeBlue/Breeze-TTS-2':
+        if repo in ('openbmb/VoxCPM2', 'alimpfard/breeze-tts-2-int4'):
+            continue  # This portable build stages original Breeze and Irodori only.
+        if repo == 'BreezeBlue/Breeze-TTS-2':
             sub = 'BreezeTTS-2/models/Breeze-TTS-2'
         else:
             if repo == 'Sony/SilentCipher':
@@ -114,14 +114,34 @@ def model_hashes(stage):
     return expected
 
 
+def check_voices(stage, files, full):
+    # A cached three-engine runtime includes lib/vi shared with Irodori.
+    # Rebuild it from the stage rather than dropping files from its index.
+    prefix = 'app/local/tts/'
+    if not full:
+        if any(f.startswith(prefix) for f in files):
+            raise ValueError('轻量版不应包含配音环境')
+        return {}
+    legacy = tuple(prefix+p for p in ('voxcpm/', 'models/voxcpm2/', 'cache/hf/hub/models--openbmb--voxcpm2/',
+                                      'lib/v/', 'lib/vi/'))
+    if any(f.casefold().startswith(legacy) for f in files):
+        raise ValueError('旧运行包包含 VoxCPM，请从干净的构建目录重新打包')
+    for name in ENGINES.values():
+        if any(prefix+name+'/.venv/Scripts/'+part not in files for part in ('python.exe', 'python312._pth')):
+            raise ValueError('配音运行环境缺失 '+name)
+    expected = model_hashes(stage)
+    if set(expected) - set(files):
+        raise ValueError('模型缺失 '+str(set(expected) - set(files)))
+    weights = {f for f in expected if f.endswith('.safetensors')}
+    if len(weights) != 4 or weights != {f for f in files if f.endswith('.safetensors')}:
+        raise ValueError('配音模型文件不符')
+    return expected
+
+
 def prepare(build, partial, full):
     stage = build/'DragonBot'
     files = components(build, full)
-    expected = model_hashes(stage) if full else {}
-    if set(expected) - set(files):
-        raise ValueError('模型缺失 '+str(set(expected) - set(files)))
-    if len([f for f in files if f.endswith('.safetensors')]) != (5 if full else 0):
-        raise ValueError('模型数量不符')
+    expected = check_voices(stage, files, full)
     profile = Path(os.environ['USERPROFILE'])
     private = [v.encode(enc) for path in (build.resolve(), profile)
                for v in (str(path), path.as_posix(), str(path).replace('\\', '\\\\'))

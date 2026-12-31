@@ -48,7 +48,7 @@ function Install-SetupNode {
         try {
             if($env:DRAGONBOT_SOURCE -eq 'offline'){
                 $packed=Join-Path $root ('offline\files\'+$zipHash)
-                if(![IO.File]::Exists($packed)){throw '离线包缺少 Node.js。请完整解压，或使用「安装环境.cmd cn」在线安装。'}
+                if(![IO.File]::Exists($packed)){throw '本机缺少 Node.js 安装文件。可运行「安装环境.cmd cn」联网安装。'}
                 Write-Host "读取离线 Node.js $version…"
                 [IO.File]::Copy($packed,$part)
             }else{

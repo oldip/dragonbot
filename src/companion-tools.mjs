@@ -1,7 +1,7 @@
 // Short-lived desktop helper. No QQ login, transcript, tools or memory vault.
 import {createInterface} from 'node:readline';
 import {avatarLibrary} from './calls/avatar.mjs';
-import {chatCandidate,listModels} from './chat/provider.mjs';
+import {chatCandidate,listModels,modelListFailure} from './chat/provider.mjs';
 import {parseCompanion,flash,deepseekWindow} from './companion.mjs';
 import {networkFailure} from './subscription/network.mjs';
 
@@ -22,7 +22,9 @@ async function handle(req){
     }catch{return {models:[]};}
   }
   if(req?.action==='models'){
-    const ids=await listModels({protocol:req.protocol,endpoint:req.endpoint},req.credential);
+    let ids;
+    try{ids=await listModels({protocol:req.protocol,endpoint:req.endpoint},req.credential);}
+    catch(e){return modelListFailure(e);}
     if(req.protocol==='deepseek')return {models:ids.map(id=>({id,label:id===flash?'DeepSeek Flash':'DeepSeek V4 Pro',
       images:id===flash,window:deepseekWindow}))};
     return {ids,chatCount:req.protocol==='openai'?ids.filter(chatCandidate).length:0};

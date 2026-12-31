@@ -1,8 +1,8 @@
-import {existsSync,lstatSync,readFileSync,realpathSync} from 'node:fs';
+import {existsSync,lstatSync,readFileSync,realpathSync,statSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {ttsSettings} from './tts-models.mjs';
+import {isBreeze,ttsSettings} from './tts-models.mjs';
 import {localRoot,projectRoot,silverDragon,blueWhale} from '../paths.mjs';
 
 // Exports often include bracketed names, spaces and epoch suffixes. Accept
@@ -24,7 +24,7 @@ export function readVoicePaths(root = localRoot) {
   } catch (error) {
     if (error.code !== 'ENOENT') return {error: 'local/config.json 格式无效'};
   }
-  for (const key of ['ttsHome', 'rvcHome', 'breezeHome']) {
+  for (const key of ['ttsHome', 'rvcHome', 'breezeHome', 'breezeInt4Home']) {
     if (key in config && (typeof config[key] !== 'string' || !config[key].trim() || config[key].includes('\0'))) {
       return {error: key + ' 需要填写目录'};
     }
@@ -67,6 +67,9 @@ export function readVoicePaths(root = localRoot) {
   return {
     ttsHome: resolve(root, config.ttsHome ?? 'tts'),
     ...(config.breezeHome?{breezeHome:resolve(root,config.breezeHome)}:{}),
+    ...(config.breezeInt4Home?{breezeInt4Home:resolve(root,config.breezeInt4Home)}:{}),
+    breezeStreaming: config.breezeStreaming === undefined || config.breezeStreaming === true,
+    ...(config.breezeEmotion===true?{breezeEmotion:true}:{}),
     rvcHome: resolve(root, config.rvcHome ?? 'rvc'),
     referenceSha256: sha.toLowerCase(),
     ...(referenceVoices.length ? {referenceVoices} : {}),
@@ -91,32 +94,70 @@ export function hasIrodoriFiles(home){
 // A separate test or portable library does not inherit this user's global TTS.
 const entries=Object.fromEntries(['voxcpm','irodori','breeze'].map(model=>
   [model,fileURLToPath(new URL('../../voice/live-'+model+'.py',import.meta.url))]));
+entries['breeze-int4']=entries.breeze;
 export function modelAvailability(paths=voicePaths){
   return Object.fromEntries(Object.keys(entries).map(name=>[name,hasEngine(name,paths)]));
 }
 
-export function breezeHome(paths=voicePaths,local=paths.ttsHome===voicePaths.ttsHome?process.env.LOCALAPPDATA:undefined){
-  if(paths.breezeHome)return paths.breezeHome;
-  const portable=join(paths.ttsHome||'','BreezeTTS-2');
-  return paths.ttsHome&&existsSync(portable)?portable:local?join(local,'Programs','BreezeTTS-2'):portable;
+function breezeFolder(paths,local,folder){
+  const project=join(paths.ttsHome||'',folder);
+  return paths.ttsHome&&existsSync(project)?project:local?join(local,'Programs',folder):project;
 }
+export function breezeHome(paths=voicePaths,local=paths.ttsHome===voicePaths.ttsHome?process.env.LOCALAPPDATA:undefined){
+  return paths.breezeHome??breezeFolder(paths,local,'BreezeTTS-2');
+}
+export function breezeInt4Home(paths=voicePaths,local=paths.ttsHome===voicePaths.ttsHome?process.env.LOCALAPPDATA:undefined){
+  return paths.breezeInt4Home??breezeFolder(paths,local,'BreezeTTS-2-INT4');
+}
+const python=project=>join(project,'.venv','Scripts','python.exe');
 export function speechRunner(model,paths){
-  const home=model==='breeze'?breezeHome(paths):paths.ttsHome;
-  const project=model==='breeze'?home:join(home,model==='irodori'?'Irodori-TTS':'VoxCPM');
-  return {entry:entries[model],exe:join(project,'.venv','Scripts','python.exe'),home};
+  if(isBreeze(model)){
+    // Both engines use the same Python packages. Keep the model code and
+    // weights separate, and support an existing standalone INT4 install.
+    const original=breezeHome(paths);
+    const home=model==='breeze-int4'?breezeInt4Home(paths):original;
+    // Managed INT4 installs should run with the interpreter verified by setup.
+    // External installs may rely on the original venv for their dependencies.
+    const shared=python(original);
+    const managed=home!==original&&existsSync(join(home,'.dragonbot-setup'));
+    return {entry:entries[model],exe:managed||!existsSync(shared)?python(home):shared,home};
+  }
+  const home=paths.ttsHome;
+  const project=join(home,model==='irodori'?'Irodori-TTS':'VoxCPM');
+  return {entry:entries[model],exe:python(project),home};
+}
+function hasData(path){
+  try{
+    const file=statSync(path);
+    return file.isFile()&&file.size>0;
+  }catch{return false;}
 }
 export function hasEngine(model,paths=voicePaths){
   if(!paths.ttsHome||!Object.hasOwn(entries,model))return false;
   const {entry,exe,home}=speechRunner(model,paths);
   if(!existsSync(entry)||!existsSync(exe))return false;
   if(model==='irodori')return hasIrodoriFiles(home);
-  if(model==='voxcpm')return ['VoxCPM/src/voxcpm','models/VoxCPM2/config.json'].every(p=>existsSync(join(home,p)));
-  const weights=join(home,'models','Breeze-TTS-2');
-  return ['breeze_infer/runtime.py','breeze_infer/templates.py','models/fast_streaming.py']
-    .every(p=>existsSync(join(home,'engine',p)))&&
-    ['config.json','tokenizer.json','model.safetensors.index.json','model-00001-of-00002.safetensors',
-      'model-00002-of-00002.safetensors','audio_tokenizer/model.safetensors','audio_tokenizer/config.json']
-    .every(p=>existsSync(join(weights,p)));
+  if(model==='voxcpm'){
+    // An interrupted legacy install may only contain config.json. Support both
+    // checkpoint formats accepted by the original VoxCPM 2 loader.
+    const present=name=>hasData(join(home,'models','VoxCPM2',name));
+    return existsSync(join(home,'VoxCPM/src/voxcpm'))&&present('config.json')&&
+      (present('model.safetensors')||present('pytorch_model.bin'))&&
+      (present('audiovae.pth')||present('audiovae.safetensors'));
+  }
+  const int4=model==='breeze-int4';
+  const weights=join(home,'models',int4?'breeze-tts-2-int4':'Breeze-TTS-2');
+  const engine=['breeze_infer/runtime.py','breeze_infer/templates.py','models/fast_streaming.py'];
+  const files=['config.json','tokenizer.json','audio_tokenizer/model.safetensors','audio_tokenizer/config.json'];
+  if(int4){
+    engine.push('models/quantized_checkpoint.py','models/int4_linear.py','models/int8_linear.py','models/offload.py',
+      'models/breeze.py','models/breeze_config.py','models/stream_runtime/__init__.py','models/stream_runtime/inference/__init__.py');
+    files.push('quant_manifest.json','quantized.safetensors','tokenizer_config.json','generation_config.json',
+      'audio_tokenizer/preprocessor_config.json');
+  }else files.push('model.safetensors.index.json','model-00001-of-00002.safetensors','model-00002-of-00002.safetensors');
+  // Empty INT4 checkpoints must not displace a working original installation.
+  const check=int4?hasData:existsSync;
+  return engine.every(p=>existsSync(join(home,'engine',p)))&&files.every(p=>check(join(weights,p)));
 }
 
 // Bundled defaults and configured local WAVs are pinned separately.
@@ -131,11 +172,11 @@ function configuredReference(id,paths) {
     }
     entry={id,name:'Iro',sha256:preset?.sha256??paths.referenceSha256};
   }else if(id==='whale'&&!entry){
-    const model=hasEngine('breeze',paths)?'breeze':hasEngine('voxcpm',paths)?'voxcpm':null;
+    const model=['breeze-int4','breeze','voxcpm'].find(name=>hasEngine(name,paths));
     if(!model)return null;
     preset=blueWhale;
     entry={id,name:'大肥鱼',sha256:preset.sha256,language:'zh',ttsModels:{zh:model},
-      suggestedText:preset.refText,...(model==='breeze'?{refText:preset.refText}:{})};
+      suggestedText:preset.refText,...(isBreeze(model)?{refText:preset.refText}:{})};
   }
   if (!entry?.sha256) return null;
   const file=preset?join(projectRoot,preset.asset):join(paths.ttsHome,'references',entry.id+'.wav');

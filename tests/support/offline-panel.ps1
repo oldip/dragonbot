@@ -47,6 +47,10 @@ function Send-FixtureGroup($tag,$content){
         }
     }
 }
+function Test-SightPreferences($report,$active,$idle,$camera,$screen){
+    return $report.sightActive -eq $active -and $report.sightIdle -eq $idle -and
+        $report.sightCameraEdge -eq $camera -and $report.sightScreenEdge -eq $screen
+}
 function Write-State($phase){}
 $script:working=@('thinking')
 $script:needsConnection=@('chooseBot','failed','loading','disconnected')
@@ -281,21 +285,34 @@ try{
     if(!$phone.callAvailable -or $phone.chatSource -ne 'api' -or $phone.callSource -ne 'subscription'){
         throw 'phone-only subscription should work without a chat API key'
     }
-    if($phone.sightActive -ne 2.5 -or $phone.sightIdle -ne 6 -or
-        $script:slots[$third.id].menu.ranges.sightActive.decimals -ne 1){throw 'subscription sight menu'}
+    $ranges=$script:slots[$third.id].menu.ranges
+    if(!(Test-SightPreferences $phone 2.5 6 720 1728) -or $ranges.sightActive.decimals -ne 1){throw 'subscription sight menu'}
+    foreach($edge in $ranges.sightCameraEdge,$ranges.sightScreenEdge){
+        if($edge.min -ne 320 -or $edge.max -ne 1728 -or $edge.decimals){throw 'sight pixel ranges'}
+    }
     $script:worker=$script:slots[$third.id].worker
     if($phone.asrModel -ne 'sensevoice' -or $script:slots[$third.id].menu.engines.qwenAsr -ne $false){throw 'default ASR menu'}
     if($phone.asrPauseMs -ne 600 -or $phone.senseLanguage -ne 'zh' -or
         $script:slots[$third.id].menu.ranges.asrPauseMs.unit -ne '毫秒'){throw 'ASR defaults'}
+    if($phone.callTiming -ne $false){throw 'timing should be opt-in'}
+    if($phone.modelStreaming -ne $false -or $phone.audioStreaming -ne $true){throw 'streaming defaults'}
+    Send-FixtureRequest @{type='preference';name='callTiming';value=$true}
+    Send-FixtureRequest @{type='preference';name='modelStreaming';value=$true}
+    Send-FixtureRequest @{type='preference';name='audioStreaming';value=$false}
     Send-FixtureRequest @{type='preference';name='asrPauseMs';value=420}
     Send-FixtureRequest @{type='preference';name='senseLanguage';value='auto'}
     Send-FixtureRequest @{type='preference';name='asrModel';value='qwen3-asr-0.6b-int8'}
     Send-FixtureRequest @{type='preference';name='sightActive';value=1.2}
     Send-FixtureRequest @{type='preference';name='sightIdle';value=25.7}
-    Wait-TestState {$script:slots[$third.id].report.sightActive -eq 1.2 -and $script:slots[$third.id].report.sightIdle -eq 25.7}
-    if($script:slots.astra.report.sightActive -ne 2.5 -or $script:slots.astra.report.sightIdle -ne 6){throw 'shared sight preferences'}
+    Send-FixtureRequest @{type='preference';name='sightCameraEdge';value=1080}
+    Send-FixtureRequest @{type='preference';name='sightScreenEdge';value=1440}
+    Wait-TestState {Test-SightPreferences $script:slots[$third.id].report 1.2 25.7 1080 1440}
+    if(!(Test-SightPreferences $script:slots.astra.report 2.5 6 720 1728)){throw 'shared sight preferences'}
     if($script:slots[$third.id].report.asrModel -ne 'qwen3-asr-0.6b-int8' -or $script:slots.astra.report.asrModel -ne 'sensevoice'){throw 'ASR not isolated'}
     if($script:slots.astra.report.asrPauseMs -ne 600 -or $script:slots.astra.report.senseLanguage -ne 'zh'){throw 'shared ASR options'}
+    if(!$script:slots[$third.id].report.callTiming -or $script:slots.astra.report.callTiming -ne $false){throw 'shared timing preference'}
+    if(!$script:slots[$third.id].report.modelStreaming -or $script:slots[$third.id].report.audioStreaming -ne $false -or
+       $script:slots.astra.report.modelStreaming -ne $false -or !$script:slots.astra.report.audioStreaming){throw 'shared streaming preferences'}
     Stop-CompanionWorker $third.id
     $third.chatSource='subscription'
     $third.subscriptionChatModel='fixture-chat'
@@ -309,9 +326,11 @@ try{
     Start-CompanionWorker $sub
     Wait-TestState {$script:slots[$sub.id].phase -eq 'local'}
     $isolated=$script:slots[$sub.id]
-    if($isolated.report.sightActive -ne 1.2 -or $isolated.report.sightIdle -ne 25.7){throw 'lost sight preferences on restart'}
+    if(!(Test-SightPreferences $isolated.report 1.2 25.7 1080 1440)){throw 'lost sight preferences on restart'}
     if($isolated.report.asrModel -ne 'qwen3-asr-0.6b-int8'){throw 'lost ASR preference on restart'}
     if($isolated.report.asrPauseMs -ne 420 -or $isolated.report.senseLanguage -ne 'auto'){throw 'lost ASR options on restart'}
+    if(!$isolated.report.callTiming){throw 'lost timing preference on restart'}
+    if(!$isolated.report.modelStreaming -or $isolated.report.audioStreaming -ne $false){throw 'lost streaming preferences on restart'}
     if($isolated.report.contextWindow -ne 272000 -or $isolated.report.contextTrigger -ne 223040){throw 'automatic subscription window'}
     if(!$isolated.report.callAvailable -or $isolated.report.webMode -ne 'off' -or
        $isolated.report.qqState -ne 'unbound' -or $isolated.report.chatModel -ne 'ChatGPT 订阅 · fixture-chat' -or
@@ -324,6 +343,7 @@ try{
     Send-FixtureRequest @{type='preference';name='captionModel';value='subscription:fixture-chat'}
     Wait-TestState {$script:slots[$sub.id].report.captionModel -ceq 'subscription:fixture-chat'}
     if($sub.subscriptionCallModel -ne 'fixture-vision'){throw 'caption selection changed call assistance'}
+    . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $repo 'tests/support/codex-panel.ps1'))))
     Stop-CompanionWorker $sub.id
     $sub.subscriptionWindow=360000
     Save-CompanionBook @($primary,$second,$sub)
@@ -335,7 +355,15 @@ try{
         Start-CompanionWorker $sub
         Wait-TestState {$script:slots[$sub.id].phase -eq 'answered'}
         if($script:slots[$sub.id].report.contextWindow -ne 360000){throw 'manual subscription window'}
-        if($script:slots[$sub.id].report.sightActive -ne 1.2 -or $script:slots[$sub.id].report.sightIdle -ne 25.7){throw 'lost sight preferences on QQ binding'}
+        if($count -eq 1){
+            if(!(Test-SightPreferences $script:slots[$sub.id].report 1.2 25.7 1080 1440)){throw 'lost sight preferences on QQ binding'}
+            $script:worker=$script:slots[$sub.id].worker
+            Send-FixtureRequest @{type='preference';name='sightCameraEdge';value=1728}
+            Send-FixtureRequest @{type='preference';name='sightScreenEdge';value=320}
+            Wait-TestState {Test-SightPreferences $script:slots[$sub.id].report 1.2 25.7 1728 320}
+        }elseif(!(Test-SightPreferences $script:slots[$sub.id].report 1.2 25.7 1728 320)){throw 'lost bound sight preferences on restart'}
+        $login=Read-Login (Get-CompanionLoginPath $sub.id)
+        if($login.appId -ne 'subscriber' -or $login.userOpenid -ne 'owner'){throw 'sight changes replaced QQ binding'}
         if($script:slots[$sub.id].report.turns -ne $count -or !$script:slots[$sub.id].report.callAvailable){throw 'keyless QQ state'}
         Stop-CompanionWorker $sub.id
     }

@@ -86,7 +86,7 @@ export function startAsr({signal,dir=asrRoot,model=senseAsr,senseLanguage=defaul
 
 // Exactly one decoder per answered call. Sequence and grouping are part of
 // the authenticated data. Long stretches of speech produce one user turn.
-export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,now=Date.now}){
+export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,now=Date.now,timing=false}){
   let busy=false,closed=false,last=0,group=0,draft='',begin=0,prior=0;
   const start=now();
   function close(){
@@ -110,12 +110,15 @@ export function localSession({recognizer,hybrid,sight,remember,signal,onClosed,n
         draft='';group=phrase;begin=Math.max(0,end-Math.round(pcm.length/32));
       }
       last=seq;prior=end;
+      // Only the final packet contributes to the latency after speech ends.
+      const measure=timing&&!more?{seq,at:performance.now()}:null;
       const words=await recognizer.recognize(pcm);
+      if(measure)measure.asrMs=performance.now()-measure.at;
       if(closed||signal.aborted)return false;
       draft=(draft+words).slice(0,1301);
       if(!more){
         if(draft)hybrid.listen({type:'session.input_transcript.delta',event_id:'mic_'+seq,
-          start_ms:begin,end_ms:end,delta:draft});
+          start_ms:begin,end_ms:end,delta:draft,...(measure?{measure}:{})});
         draft='';group=0;
       }
       return true;

@@ -41,17 +41,17 @@ test('Local voice paths have portable defaults and support an authorized referen
   const root = sandbox(t);
   const settings = join(root, 'config.json');
   assert.deepEqual(readVoicePaths(root), {
-    ttsHome: join(root, 'tts'), rvcHome: join(root, 'rvc'), rvcWeights: 'voice.pth', referenceSha256: ''
+    ttsHome: join(root, 'tts'), breezeStreaming: true, rvcHome: join(root, 'rvc'), rvcWeights: 'voice.pth', referenceSha256: ''
   });
   writeFileSync(settings, '\uFEFF' + JSON.stringify({
     ttsHome: '我的 TTS', rvcHome: join(root, 'RVC'), rvcWeights: '示例 1.pth', referenceSha256: 'A'.repeat(64)
   }));
   assert.deepEqual(readVoicePaths(root), {
-    ttsHome: join(root, '我的 TTS'), rvcHome: join(root, 'RVC'), rvcWeights: '示例 1.pth', referenceSha256: 'a'.repeat(64)
+    ttsHome: join(root, '我的 TTS'), breezeStreaming: true, rvcHome: join(root, 'RVC'), rvcWeights: '示例 1.pth', referenceSha256: 'a'.repeat(64)
   });
   const pair={rvcWeights:'[JP] 1 (test).pth',rvcIndex:'[JP] 1 (test).index',rvcIndexRate:65};
   writeFileSync(settings, JSON.stringify(pair));
-  assert.deepEqual(readVoicePaths(root),{ttsHome:join(root,'tts'),rvcHome:join(root,'rvc'),referenceSha256:'',...pair});
+  assert.deepEqual(readVoicePaths(root),{ttsHome:join(root,'tts'),breezeStreaming:true,rvcHome:join(root,'rvc'),referenceSha256:'',...pair});
   for (const option of [null, [], {ttsHome: 3}, {rvcWeights: '../other.pth'}, {rvcWeights: 'voice.exe'},
                        {rvcWeights:'PRN.pth'}, {rvcIndex:'x.cmd'}, {rvcIndex:'dir/x.index'}, {rvcIndex:'COM2.index'},
                        {rvcIndexRate:'0.5'}, {rvcIndexRate:0.5}, {rvcIndexRate:101}, {rvcIndexRate:-1},
@@ -85,4 +85,24 @@ test('Source export uses the explicit manifest even without a Git checkout', t =
   assert.deepEqual([...collect(root).keys()], [manifest, 'README.md']);
   writeFileSync(join(root, manifest), JSON.stringify([manifest, 'README.md', '.env']));
   assert.throws(() => collect(root));
+});
+
+test('Git source checks exclude only the exact CI workflow from the release', t => {
+  const root = sandbox(t);
+  const git = spawnSync('git', ['init', '--quiet'], {cwd: root, windowsHide: true});
+  if (git.error?.code === 'ENOENT') return t.skip('Git unavailable');
+  assert.equal(git.status, 0);
+  const manifest = 'scripts/source-files.json', workflow = '.github/workflows/test.yml';
+  mkdirSync(join(root, 'scripts'));
+  mkdirSync(join(root, '.github/workflows'), {recursive: true});
+  writeFileSync(join(root, manifest), JSON.stringify([manifest]));
+  writeFileSync(join(root, workflow), 'CI only');
+  assert.deepEqual([...collect(root).keys()], [manifest]);
+  for (const extra of ['.github/workflows/test.yaml', '.github/other.md', 'bug和更新.md']) {
+    writeFileSync(join(root, extra), 'private');
+    assert.throws(() => collect(root), err => err.message.includes(extra));
+    rmSync(join(root, extra));
+  }
+  writeFileSync(join(root, manifest), JSON.stringify([manifest, workflow]));
+  assert.throws(() => collect(root), /不允许导出/);
 });

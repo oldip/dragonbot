@@ -105,6 +105,9 @@ $openItem=$menu.MenuItems.Add('打开 DragonBot')
 $openItem.DefaultItem=$true
 $liveItem=$menu.MenuItems.Add('通话中心')
 $petMenu=$menu.MenuItems.Add('桌宠')
+$codexMenu=$menu.MenuItems.Add('Codex 订阅')
+$codexLocalItem=$codexMenu.MenuItems.Add('本机')
+$codexRemoteItem=$codexMenu.MenuItems.Add('远程 SSH')
 $qqItem=$menu.MenuItems.Add('QQ')
 $biliItem=$menu.MenuItems.Add('B 站')
 $prefsItem=$menu.MenuItems.Add('偏好设置')
@@ -177,20 +180,23 @@ function Write-State([string]$phase) {
     } catch {}
 }
 $script:statNames='handled','bubbles','multiReply','webMode','searches','searchEngine','exaCalls','webCalls','calls','tokens','notes','turns','contextTurns','contextChars','contextWindow','contextTrigger','estimatedHistory','summaryTurns','compressions','lastInput','lastCached','lastWritten','lastTurns','lastMode','allInput','allCached','allWritten','temporary','summaryFailed','retrieval','hits','proactive','waiting','pushed','pushLimit','browsed','browseLimit','browseEnabled','result','code','browsePreference','voiceChoice','callMode','cameraMode','autoRecord','hasSilver','hasFrost','hasSugar','biliEnabled','biliSharing','biliReplies','biliComments','biliCount'
-$script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','inviteMinutes','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','ttsZh','ttsJa')
+$script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','inviteMinutes','callTiming','modelStreaming','audioStreaming','sightActive','sightIdle','sightCameraEdge','sightScreenEdge','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','ttsZh','ttsJa')
 $script:rvcStatNames=@('rvcModel','rvcIndex','rvcIndexRate','rvcPitch','rvcReady')
 $script:statNames+=$script:rvcStatNames
 $script:statNames+=@('chatSource','callSource','auxSource','localAsr','asrModel','asrPauseMs','senseLanguage')
 $script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceCaption','qqVoiceIssue','qqVoiceSource','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
 # Keep the usual Windows caption behavior while drawing the header into the title bar.
-$chrome=[Windows.Shell.WindowChrome]::new()
-$chrome.GlassFrameThickness='0'
-$chrome.ResizeBorderThickness='0'
-$chrome.UseAeroCaptionButtons=$false
-$chrome.CornerRadius='0'
-[Windows.Shell.WindowChrome]::SetWindowChrome($window,$chrome)
-[Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($uiCaps,$true)
-[Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($uiCompanionHub,$true)
+function Initialize-PanelChrome {
+    $script:chrome=[Windows.Shell.WindowChrome]::new()
+    $chrome.GlassFrameThickness='0'
+    $chrome.ResizeBorderThickness='0'
+    $chrome.UseAeroCaptionButtons=$false
+    $chrome.CornerRadius='0'
+    [Windows.Shell.WindowChrome]::SetWindowChrome($window,$chrome)
+    [Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($uiCaps,$true)
+    [Windows.Shell.WindowChrome]::SetIsHitTestVisibleInChrome($uiCompanionHub,$true)
+}
+Initialize-PanelChrome
 function Fit-Panel([double]$width,[double]$height){
     $scale=[Math]::Min(1.0,[Math]::Max(0.4,($width-16)/752.0))
     $window.Width=[Math]::Round(752*$scale)
@@ -238,7 +244,7 @@ $script:pendingValue=$null
 $script:queuedPreferences=[ordered]@{}
 $script:feedbackUntil=[datetime]::MinValue
 $script:hasReport=$false
-$script:timeInputs=@($uiCallMinutes,$uiInviteMinutes,$uiAsrPauseMs,$uiSightActive,$uiSightIdle,$uiTopicQuiet,$uiTopicInterval,$uiTopicCooldown)
+$script:timeInputs=@($uiCallMinutes,$uiInviteMinutes,$uiAsrPauseMs,$uiSightActive,$uiSightIdle,$uiSightCameraEdge,$uiSightScreenEdge,$uiTopicQuiet,$uiTopicInterval,$uiTopicCooldown)
 $script:timeRanges=@{}
 $script:rvcPickers=@($uiRvcModel,$uiRvcIndex)
 $script:allCallPickers=@($uiCaptionModel,$uiAsrModel,$uiSenseLanguage)+$script:rvcPickers
@@ -364,6 +370,9 @@ function Set-Available {
     $canEdit=$script:connected -and $script:hasReport -and (!$script:pendingUpdate -or $savingNumber) -and $script:state -notin $script:working
     foreach($control in $script:preferences){$control.IsEnabled=$canEdit}
     $uiTopicsEnabled.IsEnabled=$canEdit
+    $uiCallTiming.IsEnabled=$canEdit
+    $uiModelStreaming.IsEnabled=$canEdit -and $script:localAsrCall
+    $uiAudioStreaming.IsEnabled=$canEdit
     $uiMemoryTab.IsEnabled=$script:connected -and $script:hasReport
     $uiMemoryImport.IsEnabled=$canEdit
     $uiMemoryExport.IsEnabled=$canEdit
@@ -439,6 +448,9 @@ function Sync-Statistics {
         $uiQQVoice.IsChecked=[bool]$s.qqVoice
         $uiQQVoiceCaption.IsChecked=$s.qqVoiceCaption -ne $false
         $uiTopicIdeas.IsChecked=[object]::Equals($s.topicIdeas,$true)
+        $uiCallTiming.IsChecked=[object]::Equals($s.callTiming,$true)
+        $uiModelStreaming.IsChecked=[object]::Equals($s.modelStreaming,$true)
+        $uiAudioStreaming.IsChecked=$s.audioStreaming -ne $false
     }finally{$script:syncPreferenceSwitches=$false}
     $uiBrowse.IsChecked=if($null -eq $s.browsePreference){[bool]$s.browseEnabled}else{[bool]$s.browsePreference}
     $uiWebAuto.IsChecked=$s.webMode -eq 'auto'
@@ -829,7 +841,6 @@ function Set-CallChoices($menu){
             if($null -eq $range.min -or $null -eq $range.max){continue}
             $script:timeRanges[$key]=$range
             $help="$($range.min)–$($range.max)"
-            if($key -like 'sight*'){$help="$($uiSightScope.Text) $help 秒"}
             [Windows.Automation.AutomationProperties]::SetHelpText($box,$help)
         }
         Set-AsrChoices
@@ -1204,6 +1215,7 @@ function Send-LiveAction([string]$action) {
     try{
         $msg=@{type='call';action=$action}|ConvertTo-Json -Compress
         $script:worker.StandardInput.WriteLine($msg)
+        if($action -ne 'end'){$script:slots[$script:activeId].pendingCall=$true}
     }catch{Update-LiveView 'failed' $null ($script:callDesktop -or $action.StartsWith('desktop-'))}
 }
 function Start-AstraBrowser([string]$link){
@@ -1403,7 +1415,7 @@ function Receive-State($item) {
         elseif($script:pendingName -eq 'cameraMode'){Show-Feedback '镜头设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -eq 'autoRecord'){Show-Feedback '录制设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -in $script:rvcStatNames){Show-Feedback '变声设置已保存，下次新建通话时生效'}
-        elseif($script:pendingName -in @('callMinutes','inviteMinutes','sightActive','sightIdle','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','asrModel','asrPauseMs','senseLanguage','ttsZh','ttsJa')){Show-Feedback '通话设置已保存，下次拨打时生效'}
+        elseif($script:pendingName -in @('callMinutes','inviteMinutes','callTiming','modelStreaming','audioStreaming','sightActive','sightIdle','sightCameraEdge','sightScreenEdge','topicsEnabled','topicIdeas','topicQuiet','topicInterval','topicCooldown','callSound','captionModel','asrModel','asrPauseMs','senseLanguage','ttsZh','ttsJa')){Show-Feedback '通话设置已保存，下次拨打时生效'}
         else{Show-Feedback '设置已保存，下一条消息生效'}
         $script:pendingName=''
         $script:pendingValue=$null
@@ -1594,6 +1606,7 @@ function New-BridgeProcess([string]$exe){
   $config.EnvironmentVariables.Remove('DEEPSEEK_API_KEY')
   $config.EnvironmentVariables.Remove('CODEX_API_KEY')
   $config.EnvironmentVariables['ASTRA_QQ_LOCAL']=$localRoot
+  $config.EnvironmentVariables['ASTRA_CODEX_ROUTE']=if($script:codexRouteSnapshot){$script:codexRouteSnapshot}else{'local'}
   $config.EnvironmentVariables.Remove('ASTRA_FFMPEG')
   $ffmpeg=Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if($script:isPortable){$config.EnvironmentVariables['ASTRA_FFMPEG']=Join-Path $localRoot 'bin\ffmpeg.exe'}
@@ -1779,11 +1792,14 @@ function Set-PreferenceSwitch($sender){
         'QQVoice' {'qqVoice'}
         'QQVoiceCaption' {'qqVoiceCaption'}
         'TopicIdeas' {'topicIdeas'}
+        'CallTiming' {'callTiming'}
+        'ModelStreaming' {'modelStreaming'}
+        'AudioStreaming' {'audioStreaming'}
         default {return}
     }
     Send-Preference $name ([bool]$sender.IsChecked)
 }
-foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas)){
+foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming,$uiModelStreaming,$uiAudioStreaming)){
     $field.Add_Checked({param($sender,$e) Set-PreferenceSwitch $sender})
     $field.Add_Unchecked({param($sender,$e) Set-PreferenceSwitch $sender})
 }
@@ -1858,6 +1874,7 @@ $uiRepair.Add_Click({Request-Rebind})
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'native-voice.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'pet-wake.ps1'))))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'desktop-pet.ps1'))))
+. ([ScriptBlock]::Create([IO.File]::ReadAllText((Join-Path $root 'codex-route.ps1'))))
 Read-CompanionBook
 Select-InitialCompanion $initialCompanionId
 Initialize-DesktopPets

@@ -1,7 +1,7 @@
 import {installCompanion,companion,contextPolicy,profileDir} from './companion.mjs';
 import {chineseFor} from './chinese.mjs';
 import {configureProvider,forCall,request} from './chat/provider.mjs';
-import {describeFrame} from './subscription/text.mjs';
+import {frameReader} from './subscription/text.mjs';
 import {checkSubscription,closeSubscriptions} from './subscription/codex.mjs';
 import {loadAvatar} from './calls/avatar.mjs';
 import {judgeReaction} from './calls/aux-reaction.mjs';
@@ -15,13 +15,14 @@ import {probeFixed} from './calls/live-tunnel.mjs';
 import {openAvatarStudio} from './calls/avatar-studio.mjs';
 import { readSilver,readFrost,readSugar } from './calls/voice-settings.mjs';
 import {nativeStudio} from './calls/native-studio.mjs';
-import {installReferenceLibrary,configuredReferences} from './calls/voice-paths.mjs';
+import {installReferenceLibrary,configuredReferences,voicePaths,breezeHome,breezeInt4Home} from './calls/voice-paths.mjs';
 import {openReferenceLibrary,breezeTranscripts} from './calls/voice-import.mjs';
 import {rvcCatalog,rvcMenu} from './calls/rvc-settings.mjs';
 import {canConvert} from './calls/live-vc-worker.mjs';
 import {asrAvailable,qwenAsr} from './calls/local-asr.mjs';
-import {hasModel,modelAvailability,breezeHome} from './calls/live-speech.mjs';
-import {changedRoutes} from './calls/tts-models.mjs';
+import {hasModel,modelAvailability} from './calls/live-speech.mjs';
+import {changedRoutes,modelFor} from './calls/tts-models.mjs';
+import {styleMenu} from './calls/voice-styles.mjs';
 import {callRanges,captionMenu} from './calls/call-options.mjs';
 import { createDialogue } from './chat/dialogue.mjs';
 import {createGroups} from './chat/groups.mjs';
@@ -102,7 +103,10 @@ function startProfile(login){
   });
   const menu=voiceLibrary.menu(configuredReferences());
   let priorVoices=menu.voices;
-  const ttsOptions=menu.voices.map(({id,language})=>({id,language}));
+  // Keep old playback preferences only for the first load of existing vaults.
+  const voiceOption=({id,language,breezeStreaming})=>({id,language,
+    breezeStreaming:voicePaths.breezeStreaming&&breezeStreaming!==false});
+  const ttsOptions=menu.voices.map(voiceOption);
   reloadVoices=(changed=false,editedId)=>{
     const next=voiceLibrary.menu(configuredReferences());
     const before=ttsOptions.find(v=>v.id===editedId);
@@ -111,8 +115,8 @@ function startProfile(login){
     // that only rename or broaden support must leave existing choices alone.
     const dropped=next.voiceRevision&&before&&(!after||(after.language&&after.language!==before.language))
       ?before.id:undefined;
-    ttsOptions.splice(0,ttsOptions.length,...next.voices.map(({id,language})=>({id,language})));
-    emit('voiceMenu',{...next,changed,removed:dropped});
+    ttsOptions.splice(0,ttsOptions.length,...next.voices.map(voiceOption));
+    emit('voiceMenu',{...styleMenu(next,modelFor,voicePaths.breezeEmotion),changed,removed:dropped});
     if(next.voiceRevision){
       const routes=changedRoutes(priorVoices,next.voices);
       priorVoices=next.voices;
@@ -132,7 +136,7 @@ function startProfile(login){
   // Private one-time panel message. Never add the file catalog to call
   // context, status.json, model instructions or the phone API.
   const captionModels=captionMenu(companion,{catalog:subscriptionCatalog,hasApi:!!key});
-  emit('callMenu',{ranges:callRanges,...menu,captionModels:captionModels.map(({id,name,hint})=>({id,name,hint})),rvc:rvcMenu(rvc),
+  emit('callMenu',{ranges:callRanges,...styleMenu(menu,modelFor,voicePaths.breezeEmotion),captionModels:captionModels.map(({id,name,hint})=>({id,name,hint})),rvc:rvcMenu(rvc),
     engines:{models:modelAvailability(),ja:hasModel('ja'),zh:hasModel('zh'),
       asr:asrAvailable(),qwenAsr:asrAvailable(undefined,qwenAsr)}});
   voiceReplies=createVoiceReplies({upload:(target,clip)=>qqVoice.uploadQQVoice(bot,target,clip),
@@ -144,8 +148,7 @@ function startProfile(login){
     voiceFactory:!key&&companion.callSource==='api'?undefined:hooks=>calls=createCalls({
       ...hooks,key:companion.callSource==='api'&&!companion.localAsr?key:undefined,subscription:companion.callSource==='subscription',
       localAsr:companion.localAsr,localService:companion.callSource,
-      describe:forCall((jpeg,screen,signal,context)=>describeFrame(jpeg,screen,signal,context,
-        (payload,options)=>request(key,payload,options))),
+      describe:frameReader(forCall((payload,options)=>request(key,payload,options))),
       delegate:forCall(hooks.delegate),translate:companion.localAsr?undefined:forCall(hooks.translate),
       phoneRoute:()=>phone.route(),prewarm:true,residentSpeech:voiceReplies,
       companionName:companion.name,avatar:()=>loadAvatar(undefined,companion.avatar),
@@ -313,7 +316,8 @@ input.on('line',async line=>{
       if(!closing)emit('nativeResult',{request:item.request,...response});
       return;
     }
-    if(line.length>8192)return;
+    const voiceImport=item?.type==='import'&&['voice','voiceEdit'].includes(item.kind);
+    if(line.length>(voiceImport?32768:8192))return;
     if(['groupSetup','groupRestore','groupProactive','groupRelay','groupStop'].includes(item?.type)){
       groups?.control(item);
       return;
@@ -363,6 +367,7 @@ input.on('line',async line=>{
     }
     if(item?.type==='call'&&['new','end','desktop-voice','desktop-video','desktop-wake'].includes(item.action)){
       const accepted=await localCall?.(item.action);
+      if(!accepted&&item.action==='new')emit('inviteDeclined');
       if(!accepted&&item.action.startsWith('desktop-'))emit('desktopDeclined',item.action==='desktop-wake'?{wake:true}:{});
       return;
     }
@@ -378,7 +383,8 @@ input.on('line',async line=>{
   try{
     installCompanion(config.profile);
     folder=profileDir(folder,companion.id);
-    voiceLibrary=openReferenceLibrary(sharedRoot,breezeTranscripts(breezeHome()));
+    const transcripts=new Map([...breezeTranscripts(breezeInt4Home()),...breezeTranscripts(breezeHome())]);
+    voiceLibrary=openReferenceLibrary(sharedRoot,transcripts,voicePaths);
     voiceChanges=config.voiceChanges;
     installReferenceLibrary(voiceLibrary);
     confirmBinding=config.confirmBinding===true;
@@ -397,7 +403,7 @@ input.on('line',async line=>{
   mkdirSync(folder,{recursive:true});
   // Resolve the active Codex default once per worker, alongside local warmup.
   // A missing CLI must not prevent a separate API call connection starting.
-  const liveSubscription=companion.callSource==='subscription'&&!companion.localAsr;
+  const liveSubscription=!companion.localAsr&&[companion.callSource,companion.auxSource].includes('subscription');
   await Promise.all([recall.warm(),companion.chatSource==='subscription'||liveSubscription?
     checkSubscription({chatOnly:true}).then(catalog=>{
       subscriptionCatalog=catalog;

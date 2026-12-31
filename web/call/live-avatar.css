@@ -119,6 +119,8 @@ body[data-avatar] #viewfinder[data-source=camera] #preview{object-fit:contain}
   body[data-avatar][data-mode=active] .sky:has(#viewfinder[data-source=screen]:not([data-folded])) .dragonStage{--stage:clamp(115px,100dvh - 660px,250px)}
   body[data-avatar][data-mode=active][data-video=on] .sky:has(#viewfinder[data-source=camera]) .dragonStage{margin-left:-12%}
   body[data-avatar][data-mode=ready] .dragonStage{--stage:clamp(141px,100dvh - 436px,410px)}
+  body[data-avatar][data-mode=ready]:where([data-autorecord=on]):has(#timingPreference:not([hidden])) .dragonStage{
+    --stage:clamp(141px,100dvh - 470px,410px)}
   body[data-avatar][data-mode=ready]:has(#vcOutput:not([hidden])) .dragonStage{--stage:clamp(135px,100dvh - 492px,380px)}
   body[data-avatar][data-device=desktop][data-mode=ready]:has(#vcOutput:not([hidden])) .dragonStage{--stage:clamp(96px,100dvh - 584px,370px)}
 }

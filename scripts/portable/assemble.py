@@ -5,7 +5,7 @@ import shutil
 import subprocess
 import zipfile
 
-from archive import FULL, LITE, ROOT, add, json_bytes, windows_text
+from archive import FULL, LITE, ROOT, add, check_voices, json_bytes, windows_text
 from guide import intro, notice
 from payload import checked, NODE, NODE_HASH, digest
 
@@ -62,14 +62,17 @@ def public_files(repo, build, full):
                 '本绿色版双击根目录的 **启动 DragonBot.cmd** 即可使用。文件位置及版本差异见[先读我](../../先读我.txt)。')
             result['app/'+name] = manual.encode('utf-8')
         elif name == 'README.md':
-            result['app/'+name] = ('# DragonBot 绿色版\n\n[开始使用](../先读我.txt) · [功能说明](docs/使用说明.md) · [第三方许可](NOTICE.txt)\n').encode()
+            result['app/'+name] = (
+                '# DragonBot 绿色版\n\n[开始使用](../先读我.txt) · [功能说明](docs/使用说明.md)\n\n'
+                '[MIT 许可证](LICENSE) · [授权范围与第三方声明](docs/THIRD_PARTY_NOTICES.md) · [随包声明](NOTICE.txt)\n'
+            ).encode()
         else:
             result['app/'+name] = path.read_bytes()
     return result
 
 
 def runtime_packages(repo, build, index):
-    # The offline installer can predate the source tree layered on its runtime.
+    # The staged dependencies may be older than the application source.
     pins = json.loads(checked(repo, 'package-lock.json').read_text('utf-8'))['packages']
     installed = json.loads(checked(build, 'DragonBot/node_modules/.package-lock.json').read_text('utf-8'))['packages']
     required = set()
@@ -80,7 +83,7 @@ def runtime_packages(repo, build, index):
         package = installed.get(name, {})
         if (manifest not in index or package.get('version') != pin['version'] or
                 not pin.get('integrity') or package.get('integrity') != pin['integrity']):
-            raise ValueError(f'运行包依赖与源码锁文件不匹配，请更新离线安装包并重新构建 {name}')
+            raise ValueError(f'运行包依赖与源码锁文件不匹配，请更新构建依赖后重试 {name}')
         required.add(manifest)
     return required
 
@@ -92,10 +95,11 @@ def finish(repo, build, out, runtime, runtime_index, full):
     target, draft = folder/name, folder/(name+'.building')
     if target.exists() or draft.exists():
         raise FileExistsError('已存在同名成品或构建文件，未覆盖 '+str(target))
-    files = public_files(repo, build, full)
     index = runtime_index.copy()
-    if full != ('app/local/tts/VoxCPM/.venv/Scripts/python.exe' in index):
-        raise ValueError('运行包版本不匹配')
+    for path, expected in check_voices(build/'DragonBot', index, full).items():
+        if tuple(index[path]) != expected:
+            raise ValueError('运行包模型校验不符 '+path)
+    files = public_files(repo, build, full)
     packages = runtime_packages(repo, build, index)
     with runtime.open('rb') as src, draft.open('xb') as dst:
         shutil.copyfileobj(src, dst, 4*1024**2)

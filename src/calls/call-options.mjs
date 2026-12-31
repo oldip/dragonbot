@@ -45,9 +45,13 @@ export function captionMenu(profile,{catalog,hasApi=true}={}){
   }
   if(sources.includes('subscription')){
     if(live!=='subscription')add('subscription:','订阅 · 跟随 Codex','使用当前 Codex 默认模型，消耗订阅额度。','subscription','','low');
-    const rows=[...(catalog?.models??[])];
-    if(profile.chatSource==='subscription')rows.push({id:profile.subscriptionChatModel});
-    if(profile.auxSource==='subscription')rows.push({id:profile.subscriptionCallModel});
+    // A configured chat/assistant ID may belong only to the previous host.
+    // Never reintroduce it into a different subscription's reported catalog.
+    const rows=catalog?.models??[];
+    if(!catalog){
+      if(profile.chatSource==='subscription')rows.push({id:profile.subscriptionChatModel});
+      if(profile.auxSource==='subscription')rows.push({id:profile.subscriptionCallModel});
+    }
     for(const {id,label,efforts} of rows){
       if(!modelId(id)||/^gpt-live/i.test(id))continue;
       add('subscription:'+id,'订阅 · '+(label||id),'使用 '+id+'，消耗订阅额度。','subscription',id,subscriptionEffort(efforts));
@@ -91,6 +95,8 @@ function validCaptionChoice(value){
   return ['api','subscription','custom'].includes(source)&&modelId(model)&&!/^gpt-live/i.test(model);
 }
 
+// The two sources have independent settings, with the same pixel limits.
+const edgeRange=Object.freeze({min:320,max:1728,unit:'像素'});
 // Personal voice files, paths and hashes stay on the PC.
 export const callRanges=Object.freeze({
   callMinutes:Object.freeze({min:1,max:60}),
@@ -98,13 +104,15 @@ export const callRanges=Object.freeze({
   asrPauseMs:Object.freeze({min:100,max:5000,unit:'毫秒'}),
   sightActive:Object.freeze({min:1,max:300,decimals:1}),
   sightIdle:Object.freeze({min:1,max:300,decimals:1}),
+  sightCameraEdge:edgeRange,sightScreenEdge:edgeRange,
   topicQuiet:Object.freeze({min:3,max:60}),
   topicInterval:Object.freeze({min:15,max:300}),
   topicCooldown:Object.freeze({min:0,max:600})
 });
 export const defaults=Object.freeze({
-  callMinutes:15,inviteMinutes:5,topicsEnabled:true,topicIdeas:false,topicQuiet:6,topicInterval:30,topicCooldown:30,
-  sightActive:2.5,sightIdle:6,
+  callMinutes:15,inviteMinutes:5,callTiming:false,modelStreaming:false,audioStreaming:true,
+  topicsEnabled:true,topicIdeas:false,topicQuiet:6,topicInterval:30,topicCooldown:30,
+  sightActive:2.5,sightIdle:6,sightCameraEdge:720,sightScreenEdge:1728,
   callSound:'ja',captionModel:'auto',ttsZh:'whale',ttsJa:'iro',
   asrModel:senseAsr,senseLanguage:defaultSenseLanguage,asrPauseMs:600
 });
@@ -131,7 +139,7 @@ export function acceptsCallOption(name,value,voices=[]){
   if(name==='asrModel')return !!asrManifest(value);
   if(name==='senseLanguage')return validSenseLanguage(value);
   if(name==='callSound')return ['ja','zh','native','vc'].includes(value);
-  if(name==='topicsEnabled'||name==='topicIdeas')return typeof value==='boolean';
+  if(['callTiming','modelStreaming','audioStreaming','topicsEnabled','topicIdeas'].includes(name))return typeof value==='boolean';
   if(name==='ttsZh'||name==='ttsJa')
     return voices.some(v=>v.id===value&&supportsVoiceLanguage(v,name==='ttsJa'?'ja':'zh'));
   return false;

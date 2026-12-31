@@ -395,6 +395,7 @@ test('WPF loads the official catalog without changing the draft and discards sta
   {skip:process.platform!=='win32'},()=>{
     const check=String.raw`
 $ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.Encoding]::UTF8
 Add-Type -AssemblyName PresentationFramework
 $markup=[IO.File]::ReadAllText((Resolve-Path 'desktop/panel.xaml').Path)
 $window=[Windows.Markup.XamlReader]::Parse($markup)
@@ -409,7 +410,9 @@ $dir=Join-Path $repo 'tests\fixture-only'
 $localRoot=$dir
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'desktop/memory-editor.ps1').Path)))
 . ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'desktop/companions.ps1').Path)))
-. ([ScriptBlock]::Create([IO.File]::ReadAllText((Resolve-Path 'desktop/companion-editor.ps1').Path)))
+# Opening the editor also probes for a shared key. Keep the probe in the fixture.
+$editor=[IO.File]::ReadAllText((Resolve-Path 'desktop/companion-editor.ps1').Path)
+. ([ScriptBlock]::Create($editor.Replace("[Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')",'$null')))
 function Invoke-LocalCompanionCheck($request){return @{models=@()}}
 $script:queries=0
 function Start-CompanionHelper($request){
@@ -418,9 +421,33 @@ function Start-CompanionHelper($request){
     $script:deferred=[Threading.Tasks.TaskCompletionSource[string]]::new()
     return @{task=$script:deferred.Task;until=[datetime]::UtcNow.AddSeconds(10)}
 }
+function Assert-CatalogFailure($route,$kind,$status,$pattern){
+    $reply=@{error=$kind;message='private-response';body='private-response'}
+    if($status){$reply.status=$status}
+    Request-CompanionModels $false $route
+    $script:deferred.SetResult(($reply|ConvertTo-Json -Compress))
+    Complete-CompanionLookup
+    $catalog=$script:catalogs[$route]
+    $hint=$uiCompanionCatalogHint
+    if($catalog.loaded -or $catalog.job -or !$uiCompanionFetch.IsEnabled -or !$catalog.problem -or
+        $hint.Text -notmatch $pattern -or !$hint.Text.Contains($script:providerNames[$route]) -or
+        ($hint.Text+$hint.ToolTip) -match 'private-response'){throw "$route $kind failure: $($hint.Text)"}
+}
+function Retry-Catalog($route,$reply){
+    # Automatic lookups must retry after failure. Custom endpoints are manual only.
+    Request-CompanionModels ($route -ne 'custom') $route
+    if(!$script:catalogs[$route].job){throw "$route retry skipped"}
+    $script:deferred.SetResult($reply)
+    Complete-CompanionLookup
+    $catalog=$script:catalogs[$route]
+    if(!$catalog.loaded -or $catalog.problem -or !$catalog.label -or
+        !$uiCompanionCatalogHint.Text.Contains($catalog.label)){throw "$route retry did not clear the warning"}
+}
 $primary=New-CompanionRecord 'astra' 'Astra'
 $primary.useEnv=$false
+$primary.useDeepLocal=$false
 $primary.openaiKey='fixture'
+$primary.deepseekKey='deep-fixture'
 $primary.model='keep-me'
 $script:book=@($primary)
 Open-CompanionEditor 'astra' $true
@@ -432,6 +459,13 @@ Show-CompanionModels
 if($uiCompanionModels.Items.Count -ne 1){throw 'chat-first view'}
 $uiCompanionSearch.Text='VoI'
 if($uiCompanionModels.Items[0] -ne 'voice'){throw 'full search'}
+Assert-CatalogFailure openai server 503 '503'
+Assert-CatalogFailure openai limit 429 '频繁|限流'
+if($script:profileDirty -or $uiCompanionModel.Text -ne 'keep-me' -or
+    ($script:catalogs.openai.ids -join ',') -ne 'general,voice' -or $uiCompanionModels.Items[0] -ne 'voice'){throw 'lost official draft or filtered catalog'}
+Retry-Catalog openai '{"ids":["general","voice-new"],"chatCount":1}'
+if($uiCompanionModels.Items[0] -ne 'voice-new' -or $uiCompanionModel.Text -ne 'keep-me'){throw 'official retry'}
+$beforeSwitch=$script:queries
 Request-CompanionModels
 $old=$script:deferred
 $uiCompanionChatSource.SelectedValue='custom'
@@ -440,18 +474,39 @@ $uiCompanionAuxSource.SelectedValue='custom'
 $uiCompanionCustomProtocol.SelectedValue='chat'
 $old.SetResult('{"ids":["stale"]}')
 Complete-CompanionLookup
-if($script:queries -ne 2 -or $script:catalogs.openai.job -or $script:catalogs.custom.ids.Count -or $script:catalogs.openai.ids -contains 'stale'){throw 'stale on switch'}
+if($script:queries -ne ($beforeSwitch+1) -or $script:catalogs.openai.job -or $script:catalogs.custom.ids.Count -or $script:catalogs.openai.ids -contains 'stale'){throw 'stale on switch'}
 $uiCompanionEndpoint.Text='http://127.0.0.1:11434/v1'
 $uiCompanionCustomKey.Password='alternate'
 Complete-CompanionLookup
-if($script:queries -ne 2){throw 'implicit custom request'}
+if($script:queries -ne ($beforeSwitch+1)){throw 'implicit custom request'}
 Show-CompanionModels
 if($script:lastQuery.credential -ne 'alternate' -or $script:lastQuery.protocol -ne 'chat'){throw 'wrong credential'}
 $script:deferred.SetResult('{"ids":["local:one"]}')
 Complete-CompanionLookup
 if($uiCompanionModels.Items[0] -ne 'local:one'){throw 'manual query'}
+$uiCompanionModel.Text='manual-draft'
+Assert-CatalogFailure custom missing 404 '地址|/models'
+Assert-CatalogFailure custom empty 0 '空|未返回'
+if($uiCompanionModel.Text -ne 'manual-draft' -or ($script:catalogs.custom.ids -join ',') -ne 'local:one' -or
+    $uiCompanionModels.Items[0] -ne 'local:one'){throw 'lost custom draft or catalog'}
+Retry-Catalog custom '{"ids":["local:two"]}'
+if($uiCompanionModels.Items[0] -ne 'local:two' -or $uiCompanionModel.Text -ne 'manual-draft'){throw 'custom retry'}
 $uiCompanionEndpoint.Text='http://127.0.0.1:11435/v1'
 if($script:catalogs.custom.ids.Count -or $uiCompanionCustomKey.Password -or (Get-ProviderSecret custom)){throw 'stale custom key'}
+
+foreach($field in $script:fields.Values){$field.source.SelectedValue='deepseek'}
+if($script:lastQuery.protocol -ne 'deepseek' -or $script:lastQuery.credential -ne 'deep-fixture'){throw 'wrong DeepSeek request'}
+$script:deferred.SetResult('{"models":[{"id":"deepseek-v4-pro","label":"Fixture Pro"}]}')
+Complete-CompanionLookup
+if(!$script:catalogs.deepseek.loaded){throw 'missing DeepSeek catalog'}
+$uiCompanionChatChoice.SelectedValue='deepseek-v4-pro'
+$uiCompanionChatEffort.SelectedValue='max'
+Assert-CatalogFailure deepseek quota 402 '余额|额度'
+Assert-CatalogFailure deepseek unsupported 0 '不支持|可用|识别'
+if(($script:catalogs.deepseek.rows.id -join ',') -ne 'deepseek-v4-pro' -or $uiCompanionChatChoice.SelectedItem.Label -ne 'Fixture Pro' -or
+    $uiCompanionChatEffort.SelectedValue -ne 'max'){throw 'lost DeepSeek selection or catalog'}
+Retry-Catalog deepseek '{"models":[{"id":"deepseek-flash","label":"Flash"},{"id":"deepseek-v4-pro","label":"Updated Pro"}]}'
+if($uiCompanionChatChoice.SelectedItem.Label -ne 'Updated Pro' -or $uiCompanionChatEffort.SelectedValue -ne 'max'){throw 'DeepSeek retry'}
 $window.Close()
 Write-Output 'models-ok'
 `;

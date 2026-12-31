@@ -15,7 +15,7 @@
       const end=continuePhrase?parts.length-carry:parts.length-Math.max(0,quiet-6);
       const block=new Int16Array(end*frame);
       for(let i=0;i<end;i++)block.set(parts[i],i*frame);
-      emit({pcm:block.buffer,more:continuePhrase,continuing:more});
+      emit({pcm:block.buffer,more:continuePhrase,continuing:more,quietMs:quiet*frame*1000/rate});
       parts=carry?parts.slice(end):[];more=continuePhrase;attack=0;quiet=carry;
     }
     function accept(samples){
@@ -62,6 +62,8 @@
         super();
         this.port.onmessage=({data})=>{
           this.push=data.on?segmenter(sampleRate,packet=>{
+            // Main-thread delivery can lag the audio clock in a background tab.
+            if(data.timed)packet.clock=currentTime;
             this.port.postMessage({...packet,epoch:data.epoch},[packet.pcm]);
           },data.asrPauseMs):null;
         };
@@ -74,7 +76,7 @@
     });
     return;
   }
-  async function microphone(ctx,stream,send,error,asrPauseMs){
+  async function microphone(ctx,stream,send,error,asrPauseMs,boundary){
     let node,push,epoch=0,on=false,closed=false,serial=0,phrase=0,waiting=0;
     let abort=new AbortController(),flight=Promise.resolve();
     const source=ctx.createMediaStreamSource(stream),silent=ctx.createGain();
@@ -85,6 +87,10 @@
       const seq=++serial;
       if(!data.continuing)phrase=seq;
       const entry={seq,phrase,more:data.more};
+      if(boundary&&!data.more){
+        const queued=Number.isFinite(data.clock)?Math.max(0,ctx.currentTime-data.clock)*1000:0;
+        boundary(seq,data.quietMs,performance.now()-queued);
+      }
       const signal=abort.signal;
       waiting++;
       flight=flight.then(async()=>{
@@ -111,7 +117,7 @@
       if(closed||next===on)return;
       on=next;epoch++;
       if(!on){abort.abort();abort=new AbortController();}
-      if(node.port)node.port.postMessage({on,epoch,asrPauseMs});
+      if(node.port)node.port.postMessage({on,epoch,asrPauseMs,timed:!!boundary});
       else push=on?segmenter(ctx.sampleRate,data=>queue({...data,epoch}),asrPauseMs):null;
     }
     return {enable,get busy(){return waiting>0;},close(){

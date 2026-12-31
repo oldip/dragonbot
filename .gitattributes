@@ -6,3 +6,4 @@
 *.jpg binary
 *.png binary
 *.wav binary
+/.github/workflows/test.yml export-ignore

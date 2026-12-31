@@ -85,7 +85,7 @@ window.AstraVoiceStream=function({ctx,key,control,desktop,subtitle,activity,bloc
     node.onended=()=>{nodes.delete(node);node.disconnect()};
     node.start(start);
     if(energy/samples>.000006){
-      if(!playing){playing=true;activity(true)}
+      if(!playing){playing=true;activity(true,start)}
       clearTimeout(quiet);
       quiet=setTimeout(()=>{playing=false;if(!closed)activity(false)},Math.max(0,(next-t)*1000)+240);
     }

@@ -15,7 +15,8 @@ import {reactionFeed} from './reply-cues.mjs';
 import {activeRules,enabledSpecials,renderProfile} from '../../web/call/avatar-options.js';
 import {isStockVoice,voiceName} from './voice-settings.mjs';
 import {canSpeak,openSpeech} from './live-speech.mjs';
-import {conversation,exchange,speechIssue} from './live-hybrid.mjs';
+import {isBreeze} from './tts-models.mjs';
+import {conversation,exchange,sightPacketChars,speechIssue} from './live-hybrid.mjs';
 import {liveConversation} from './live-japanese.mjs';
 import {canConvert,openConverter} from './live-vc-worker.mjs';
 import {conversionSession,liveSubtitles} from './live-vc.mjs';
@@ -53,6 +54,7 @@ const files=new Map([
   ['/phone.css',['live.css','text/css; charset=utf-8']],
   ['/phone.js',['live-client.js','text/javascript; charset=utf-8']],
   ['/local-mic.js',['local-mic.js','text/javascript; charset=utf-8']],
+  ['/timing.js',['live-timing.js','text/javascript; charset=utf-8']],
   ['/avatar.css',['live-avatar.css','text/css; charset=utf-8']],
   ['/wide.css',['live-wide.css','text/css; charset=utf-8']],
   ['/captions.js',['live-captions.js','text/javascript; charset=utf-8']],
@@ -61,6 +63,7 @@ const files=new Map([
   ['/avatar-options.js',['avatar-options.js','text/javascript; charset=utf-8']],
   ['/cubism.js',['live-cubism.js','text/javascript; charset=utf-8']],
   ['/reactions.js',['live-reactions.js','text/javascript; charset=utf-8']],
+  ['/breeze.js',['live-breeze.js','text/javascript; charset=utf-8']],
   ['/voice-stream.js',['live-vc-client.js','text/javascript; charset=utf-8']],
   ['/topics.js',['live-topics.js','text/javascript; charset=utf-8']],
   ['/scene.js',['live-scene.js','text/javascript; charset=utf-8']],
@@ -125,7 +128,8 @@ export const cameraOn=(mode,video)=>mode==='on'||(mode==='invite'&&video===true)
 export function createCalls({key,subscription=false,readContext,callDefaults=()=>({}),recordingDefault=()=>'off',onCommit=()=>{},onStatus=()=>{},delegate,translate,
   localAsr=false,localService='',recognizer=startAsr,canRecognize=model=>asrAvailable(undefined,model),describe,judge,chinese,
   companionName,provider=subscription?connectSubscription:connectLive,expose=tunnel,verify=verifyOrigin,phoneRoute=()=>null,now=Date.now,artwork=loadArtwork,avatar=loadAvatar,desktopPort=desktopCallPort,
-  available=canSpeak,speech=openSpeech,residentSpeech,converterAvailable=canConvert,converter=openConverter,makeConversation=conversation,prewarm=false,
+  available=canSpeak,speech=openSpeech,residentSpeech,
+  converterAvailable=canConvert,converter=openConverter,makeConversation=conversation,prewarm=false,
   inviteLifetime,maxDuration,callTuning=()=>defaults,conversionSettings=()=>undefined,previewVoice=()=>undefined,heartbeat=38000}){
   const relay=subscription||localAsr;
   const canReact=avatar=>relay&&typeof judge==='function'&&!!avatar&&avatar.settings?.intensity!==0;
@@ -147,9 +151,11 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
     let rvc;
     try{rvc=conversionSettings();}catch{rvc=null;}
     return {duration,waitMs,topics:topicPolicy(prefs,duration),checked:new Map(),
-      ...(relay?{sightTiming:sightPolicy(prefs)}:{}),
+      ...(relay?{sightTiming:sightPolicy(prefs),
+        sightEdges:{camera:option('sightCameraEdge'),screen:option('sightScreenEdge')}}:{}),
       rvc:rvc?{...rvc}:rvc,
-      captionModel:option('captionModel'),
+      captionModel:option('captionModel'),callTiming:option('callTiming'),
+      modelStreaming:localAsr&&option('modelStreaming'),audioStreaming:option('audioStreaming'),
       ...(localAsr?{asrModel:option('asrModel'),senseLanguage:option('senseLanguage'),asrPauseMs:option('asrPauseMs')}:{}),
       defaultSound:relay&&prefs.callSound==='vc'?'native':option('callSound'),
       voices:{zh:prefs.ttsZh??defaults.ttsZh,ja:prefs.ttsJa??defaults.ttsJa}};
@@ -330,7 +336,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       return end(res,403);
     if(subControl?(!c.socket||!c.control||!c.box):
       ['/api/frame','/api/action','/api/next'].includes(path)&&(!c.hybrid||!c.socket||!c.control))return end(res,403);
-    const data=await read(req,path==='/api/session'?64000:path==='/api/frame'?221500:
+    const data=await read(req,path==='/api/session'?64000:path==='/api/frame'?(relay?sightPacketChars+1024:221500):
       path==='/api/listen'?4*Math.ceil((maxPcm+16)/3)+600:750);
     if(!data||expired(c))return end(res,400);
     if(subControl){
@@ -360,8 +366,11 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       const snap=await feed.poll(data.after,cancel.signal);
       res.off('close',disconnect);
       if(!active(c)||!snap||res.destroyed)return end(res,200,{});
-      const packet=await c.box.seal(snap.value,(watchingReactions?'reaction:':'reply:')+snap.seq);
-      if(!active(c)||snap.seq!==feed.version)return end(res,200,{});
+      const value=!watchingReactions&&snap.value.type==='speak'&&isBreeze(c.voice?.model)
+        ?{...snap.value,breeze:true}:snap.value;
+      const packet=await c.box.seal(value,(watchingReactions?'reaction:':'reply:')+snap.seq);
+      // A PCM prefix survives appends to its own clip, never an interruption or replacement.
+      if(!active(c)||res.destroyed||!(snap.current?snap.current():snap.seq===feed.version))return end(res,200,{});
       return end(res,200,{seq:snap.seq,packet});
     }
     if(path==='/api/end'||path==='/api/ping'){
@@ -405,8 +414,8 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       c.wakeUntil=0;
       return end(res,200,{...(companionName?{companionName}:{}),remaining:c.deadline-now(),duration:c.duration,topics:c.topics,video:c.video,...(c.desktop?{desktop:true}:{}),
         ...(chinese?{chineseScript:chinese.options}:{}),
-        ...(wake?{wake:true}:{}),
-        ...(subscription?{subscription:true}:{}),...(relay?{sightTiming:c.sightTiming}:{}),
+        ...(wake?{wake:true}:{}),...(c.callTiming?{callTiming:true}:{}),
+        ...(subscription?{subscription:true}:{}),...(relay?{sightTiming:c.sightTiming,sightEdges:c.sightEdges}:{}),
         ...(localAsr?{localAsr:true,localService:subscription?'subscription':localService,
           asrReady:canRecognize(c.asrModel),asrPauseMs:c.asrPauseMs}:{}),
         ...(c.avatar?{avatar:{decisions:!relay&&c.avatar.decisions===true,...(canReact(c.avatar)?{replyCues:true}:{}),...(c.avatar.settings?{
@@ -487,13 +496,18 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       const sight=localAsr?subscriptionSight({append:async()=>{},describe,signal:c.abort.signal,now,sightTiming:c.sightTiming}):null;
       const subscriptionPhone=localAsr&&subscription?createPhoneSession(c.abort.signal):null;
       if(language){
+        // The invitation owns both settings. The client only reports its
+        // playback capability. Legacy clients supported PCM in Chinese only.
+        const canPlayPcm=data.pcmPlayback===true||
+          (data.pcmPlayback===undefined&&language==='zh'&&data.breezeStreaming===true);
+        const streaming=c.audioStreaming&&canPlayPcm&&!converted&&typeof c.voice.stream==='function';
         if(converted){
           c.vcPub=data.pub;
           attachConverter(c);
-        }else c.hybrid=direct?liveConversation({language,voice:c.voice,signal:c.abort.signal,translate:translateCaption,remember,reactions,faces:c.faces,duration:c.duration}):
-          makeConversation({language,voice:c.voice,signal:c.abort.signal,remember,
+        }else c.hybrid=direct?liveConversation({language,streaming,voice:c.voice,signal:c.abort.signal,translate:translateCaption,remember,reactions,faces:c.faces,duration:c.duration}):
+          makeConversation({language,streaming,voice:c.voice,signal:c.abort.signal,remember,
             delegate:subscriptionPhone?args=>delegate({...args,subscriptionPhone}):delegate,
-            ...(localAsr?{sight,settleMs:40,faces:c.faces,fullContext:true,resetThread:subscriptionPhone?.reset}:{}),
+            ...(localAsr?{sight,modelStreaming:c.modelStreaming,settleMs:40,faces:c.faces,fullContext:true,resetThread:subscriptionPhone?.reset}:{}),
             duration:c.duration,topics:c.topics,topicContext:context});
       }
       const onClosed=({graceful,turns})=>{
@@ -506,7 +520,8 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
           await engine.ready;
           if(!active(c))return;
           if(engine.closed)throw Error('asr unavailable');
-          c.socket=localSession({recognizer:engine,hybrid:c.hybrid,sight,remember,signal:c.abort.signal,onClosed,now});
+          c.socket=localSession({recognizer:engine,hybrid:c.hybrid,sight,remember,signal:c.abort.signal,onClosed,now,
+            timing:data.callTiming===true});
           c.listener=null; // session owns cleanup after pickup
         }catch{throw Object.assign(Error('asr unavailable'),{localAsr:true});}
       }else c.socket=await provider({key:subscription?undefined:key,sdp:data.sdp,context,remember,signal:c.abort.signal,delegate,hybrid:c.hybrid,

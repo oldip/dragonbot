@@ -46,6 +46,7 @@ for (const name of ['desktop/shortcuts.ps1', 'desktop/panel.ps1', 'desktop/panel
                     'desktop/native-voice.ps1', 'src/calls/native-preview.mjs', 'src/calls/native-studio.mjs', 'src/calls/native-voice.mjs',
                     'scripts/update.ps1', 'scripts/update.mjs', 'scripts/update/archive.mjs', 'scripts/update/git.mjs', 'scripts/update/github.mjs',
                     'src/bridge.mjs', 'src/desktop-import.mjs', 'src/memory/import.mjs', 'src/calls/voice-import.mjs',
+                    'src/calls/voice-styles.mjs', 'voice/style-presets.json',
                     'src/memory/editor.mjs', 'src/memory/export.mjs', 'web/call/live.html',
                     'web/studio/preview.html', 'web/studio/preview.css', 'web/studio/preview.js',
                     'prompts/人格设定.md', 'prompts/语音人格.md', 'prompts/大肥鱼.md', 'prompts/大肥鱼语音.md',
@@ -91,9 +92,10 @@ if (voicePaths.error) {
   }
   const configured=clips.filter(v=>!v.bundled);
   const expected = Number(!!voicePaths.referenceSha256) + (voicePaths.referenceVoices?.length ?? 0);
-  report('VoxCPM 2 引擎文件（中文、日语）',hasEngine('voxcpm'),'运行安装环境.cmd 选择 1 安装 VoxCPM 2');
-  report('Irodori 引擎文件（仅日语）',hasEngine('irodori'),'运行安装环境.cmd 选择 2 安装 Irodori');
-  report('Breeze TTS 2 引擎文件（中文）',hasEngine('breeze'),'运行安装环境.cmd 选择 3 自动安装，或选 B 连接已有目录');
+  if(hasEngine('voxcpm'))report('VoxCPM 2 引擎文件（旧版兼容）',true);
+  report('Breeze TTS 2 INT4 引擎文件（中文）',hasEngine('breeze-int4'),'运行安装环境.cmd 选择 1 自动安装，或选 I 连接已有目录');
+  report('Breeze TTS 2 原版引擎文件（中文）',hasEngine('breeze'),'运行安装环境.cmd 选择 2 自动安装，或选 B 连接已有目录');
+  report('Irodori 引擎文件（仅日语）',hasEngine('irodori'),'运行安装环境.cmd 选择 3 安装 Irodori');
   for(const [lang,name] of [['zh','中文'],['ja','日语']]){
     if(hasModel(lang))report(name+' 可用参考音',clips.some(clip=>canSpeak(lang,clip.id)),
       '可在通话中心导入对应语言的声线，已导入的个人声线请在面板查看');

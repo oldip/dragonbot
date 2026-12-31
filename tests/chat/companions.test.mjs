@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {join} from 'node:path';
 import {parseCompanion,profileDir,contextPolicy,defaultModel,officialEndpoint,endpointOf,installCompanion} from '../../src/companion.mjs';
-import {configureProvider,createProvider,listModels,forCall} from '../../src/chat/provider.mjs';
+import {configureProvider,createProvider,listModels,modelListFailure,forCall} from '../../src/chat/provider.mjs';
 import {limits,threshold} from '../../src/memory/context.mjs';
 import {answer,liveCaption,composeInvite} from '../../src/chat/model.mjs';
 import {introduction,persona} from '../../src/chat/persona.mjs';
@@ -179,6 +179,44 @@ test('official catalog follows only same-origin cursors and keeps new and specia
   assert.deepEqual(ids,['gpt-6.3-astra','gpt-4o-mini','gpt-live-1.2','gpt-4o-mini-tts','org:variant/foo','future-family','gpt-4.1-2025-04-14']);
   await assert.rejects(listModels(official,'',()=>assert.fail('missing key')),/credential/);
   await assert.rejects(listModels(official,'fixture',async()=>Response.json({data:[],has_more:true,last_id:'repeat'})),/models/);
+});
+
+test('model catalog errors distinguish HTTP status, quota and transport failures without exposing provider text',async()=>{
+  const cases=[
+    [400,'http'],[401,'auth'],[402,'quota'],[403,'permission'],[404,'missing'],[405,'missing'],
+    [407,'connection'],[408,'timeout'],[429,'limit'],[429,'quota',{code:'insufficient_quota'}],
+    [429,'quota',{type:'billing_hard_limit_reached'}],[500,'server'],[503,'server'],[504,'timeout']
+  ];
+  for(const settings of [{protocol:'openai'},{protocol:'deepseek'},second,{...second,protocol:'responses'}]){
+    for(const [status,error,detail] of cases){
+      const fetcher=async()=>Response.json({error:{message:'private-response',...detail}},{status});
+      const failure=await listModels(settings,'fixture',fetcher).catch(modelListFailure);
+      assert.deepEqual(failure,{error,status});
+    }
+  }
+  const failed=async fetcher=>listModels(second,'',fetcher).catch(modelListFailure);
+  assert.deepEqual(await failed(async()=>new Response('not json',{status:429})),{error:'limit',status:429});
+  assert.deepEqual(await failed(async()=>{throw Object.assign(Error('private'),{code:'ENOTFOUND'});}),{error:'connection'});
+  assert.deepEqual(await failed(async()=>{throw Object.assign(Error('private'),{code:'ETIMEDOUT'});}),{error:'timeout'});
+  assert.deepEqual(await failed(async()=>{throw Error('private');}),{error:'failed'});
+});
+
+test('model catalog errors separate malformed, empty and unsupported lists, invalid keys and endpoints',async()=>{
+  const deep={protocol:'deepseek'};
+  const lookup=(settings,body,key='fixture')=>listModels(settings,key,async()=>
+    typeof body==='string'?new Response(body):Response.json(body)).catch(modelListFailure);
+  for(const settings of [{protocol:'openai'},deep,second]){
+    for(const body of [null,'<html>private</html>',{data:{}},{data:[{name:'id missing'}]}]){
+      assert.deepEqual(await lookup(settings,body),{error:'format'});
+    }
+    assert.deepEqual(await lookup(settings,{data:[]}),{error:'empty'});
+    assert.deepEqual(await lookup(settings,{},'bad key'),{error:'credential'});
+  }
+  assert.deepEqual(await lookup(deep,{data:[{id:'unknown'}]}),{error:'unsupported'});
+  assert.deepEqual(await lookup(deep,{data:[{id:'deepseek-v4-pro'}]}),['deepseek-v4-pro']);
+  assert.deepEqual(await lookup({...second,endpoint:'invalid'},{}),{error:'endpoint'});
+  assert.deepEqual(await lookup({...second,endpoint:'https://[invalid'},{}),{error:'endpoint'});
+  assert.deepEqual(modelListFailure(Error('response size')),{error:'size'});
 });
 
 test('one bridge applies its own identity to chat, call skill, voices and the two realtime languages',async t=>{

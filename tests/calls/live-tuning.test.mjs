@@ -14,7 +14,7 @@ import {createCalls} from '../../src/calls/live.mjs';
 import {createVoiceReplies} from '../../src/chat/voice-reply.mjs';
 
 const voices=[{id:'iro'},{id:'alto'},{id:'luna'}];
-const prefs={callMinutes:37,inviteMinutes:13,sightActive:2.4,sightIdle:21.7,topicQuiet:7,topicInterval:23,topicCooldown:83,topicsEnabled:false,topicIdeas:true,callSound:'ja',captionModel:'gpt-6.1-terra',asrModel:'qwen3-asr-0.6b-int8',senseLanguage:'auto',asrPauseMs:780,ttsZh:'alto',ttsJa:'luna'};
+const prefs={callMinutes:37,inviteMinutes:13,callTiming:true,modelStreaming:true,audioStreaming:false,sightActive:2.4,sightIdle:21.7,sightCameraEdge:960,sightScreenEdge:1440,topicQuiet:7,topicInterval:23,topicCooldown:83,topicsEnabled:false,topicIdeas:true,callSound:'ja',captionModel:'gpt-6.1-terra',asrModel:'qwen3-asr-0.6b-int8',senseLanguage:'auto',asrPauseMs:780,ttsZh:'alto',ttsJa:'luna'};
 function sandbox(t){
   const folder=mkdtempSync(join(tmpdir(),'astra-calls-'));
   t.after(()=>rmSync(folder,{recursive:true,force:true}));
@@ -26,8 +26,10 @@ test('Call times accept whole values and only sight intervals allow tenths, with
   assert.deepEqual(callRanges,{callMinutes:{min:1,max:60},inviteMinutes:{min:1,max:1440},topicQuiet:{min:3,max:60},
     asrPauseMs:{min:100,max:5000,unit:'毫秒'},
     sightActive:{min:1,max:300,decimals:1},sightIdle:{min:1,max:300,decimals:1},
+    sightCameraEdge:{min:320,max:1728,unit:'像素'},sightScreenEdge:{min:320,max:1728,unit:'像素'},
     topicInterval:{min:15,max:300},topicCooldown:{min:0,max:600}});
   assert.equal(defaults.sightActive,2.5);assert.equal(defaults.sightIdle,6);
+  assert.equal(defaults.sightCameraEdge,720);assert.equal(defaults.sightScreenEdge,1728);
   assert.equal(defaults.asrModel,'sensevoice');
   assert.equal(defaults.asrPauseMs,600);
   assert.equal(defaults.senseLanguage,'zh');
@@ -51,8 +53,15 @@ test('Call times accept whole values and only sight intervals allow tenths, with
   }
   for(const name of ['__proto__','toString','constructor','voicePath','referenceSha256'])assert(!acceptsCallOption(name,'iro',voices));
   assert(!acceptsCallOption('topicsEnabled',1));
+  assert.equal(defaults.callTiming,false);
+  assert.equal(defaults.modelStreaming,false);
+  assert.equal(defaults.audioStreaming,true);
   assert.equal(defaults.topicIdeas,false);
   for(const wrong of [0,1,'true','on',null,undefined,[],{}]){
+    assert(!acceptsCallOption('callTiming',wrong));
+    assert(!acceptsCallOption('modelStreaming',wrong));
+    assert(!acceptsCallOption('audioStreaming',wrong));
+    assert.equal(callOptions({callTiming:wrong}).callTiming,false);
     assert.equal(acceptsCallOption('topicIdeas',wrong),false);
     assert.equal(topicPolicy({topicIdeas:wrong}).ideas,false);
   }
@@ -110,8 +119,34 @@ test('Call settings persist by owner, survive cold starts, and stay out of promp
   bot=start('a');assert.deepEqual(hooks.callTuning(),prefs);
   fail=true;assert.equal(bot.configure('callMinutes',1),'storage');bot.disconnect();
   fail=false;bot=start('a');assert.deepEqual(hooks.callTuning(),prefs);
-  assert.equal(bot.configure('topicIdeas',false),'ok');bot.disconnect();
-  bot=start('a');assert.deepEqual(hooks.callTuning(),{...prefs,topicIdeas:false});bot.disconnect();
+  assert.equal(bot.configure('topicIdeas',false),'ok');
+  assert.equal(bot.configure('callTiming',false),'ok');bot.disconnect();
+  bot=start('a');assert.deepEqual(hooks.callTuning(),{...prefs,topicIdeas:false,callTiming:false});bot.disconnect();
+});
+
+test('only pre-upgrade profiles copy the old voice switch once, even when a shared voice changes',()=>{
+  const library=[{id:'whale',language:'zh',breezeStreaming:false},{id:'alto',language:'zh',breezeStreaming:true}];
+  const db=new Map([['legacy',{...initial(Date.now()),ttsZh:'whale'}],
+    ['enabled',{...initial(Date.now()),ttsZh:'alto'}]]);
+  function load(owner){
+    let hooks;
+    const bot=createDialogue({owner,ttsVoices:library,voiceFactory:h=>{hooks=h;return {stop(){}};},
+      openStorage:id=>({load:()=>structuredClone(db.get(id)),save:v=>db.set(id,structuredClone(v))}),
+      report(){},send:()=>assert.fail('no messages'),recall:{prune(){}}});
+    bot.ready();
+    return {bot,enabled:()=>hooks.callTuning().audioStreaming};
+  }
+  const old=load('legacy'),fresh=load('new'),second=load('enabled');
+  assert.equal(old.enabled(),false);assert.equal(fresh.enabled(),true);assert.equal(second.enabled(),true);
+  assert.equal(old.bot.configure('ttsZh','alto'),'ok');
+  assert.equal(old.enabled(),false);
+  assert.equal(second.bot.configure('ttsZh','whale'),'ok');
+  assert.equal(second.enabled(),true);
+  for(const f of [old,fresh,second])f.bot.disconnect();
+  library[0].breezeStreaming=true;
+  const again=load('legacy');assert.equal(again.enabled(),false);
+  assert.equal(again.bot.configure('audioStreaming',true),'ok');
+  assert.equal(again.enabled(),true);again.bot.disconnect();
 });
 
 test('A single-language reference cannot cross over when restoring or changing the two TTS settings',()=>{
@@ -125,6 +160,25 @@ test('A single-language reference cannot cross over when restoring or changing t
   assert(!acceptsCallOption('ttsZh','sora',catalog));
   assert(!acceptsCallOption('ttsJa','yun',catalog));
   assert.deepEqual(callOptions({ttsJa:'yun',ttsZh:'sora'},catalog),{...defaults,ttsZh:'iro'});
+});
+
+test('Breeze streams by default, honors false and rejects malformed switches',t=>{
+  const root=sandbox(t);
+  assert.equal(readVoicePaths(root).breezeStreaming,true);
+  for(const [breezeStreaming,expected] of [[false,false],['true',false],['false',false],[1,false],[null,false],[true,true],[undefined,true]]){
+    writeFileSync(join(root,'config.json'),JSON.stringify({breezeStreaming}));
+    assert.equal(readVoicePaths(root).breezeStreaming,expected);
+  }
+});
+
+test('Breeze tone labels are opt-in and independent of streaming',t=>{
+  const root=sandbox(t);
+  for(const breezeEmotion of [true,false,'true','false',1,null,undefined]){
+    writeFileSync(join(root,'config.json'),JSON.stringify({breezeEmotion,breezeStreaming:false}));
+    const prefs=readVoicePaths(root);
+    assert.equal(!!prefs.breezeEmotion,breezeEmotion===true);
+    assert.equal(prefs.breezeStreaming,false);
+  }
 });
 
 test('Catalog entries require individual hashes and cannot select arbitrary local files',t=>{
@@ -197,6 +251,7 @@ for(const desktop of [false,true])for(const mode of ['live','deep']){
     assert.equal(data.remaining,13*60000);
     assert.deepEqual(data.topics,topicPolicy(prefs,data.duration));
     assert.equal(Object.hasOwn(data,'sightTiming'),false);
+    assert.equal(Object.hasOwn(data,'sightEdges'),false);
     assert.doesNotMatch(JSON.stringify(data),/alto|luna|sha256|ttsZh|ttsJa/);
     assert.equal(tunnelMs,desktop?undefined:data.duration);
     await post('warm',{language:'zh',revision:1,voiceId:'luna'});
@@ -208,6 +263,7 @@ for(const desktop of [false,true])for(const mode of ['live','deep']){
     assert.equal(answer.realtime,mode==='live');
     assert.equal(connections[0].topicQuietMs,7000);
     assert.equal(Object.hasOwn(connections[0],'sightTiming'),false);
+    assert.equal(Object.hasOwn(connections[0],'sightEdges'),false);
     for(const key of ['asrPauseMs','senseLanguage']){
       assert(!Object.hasOwn(data,key));
       assert(!Object.hasOwn(connections[0],key));
@@ -365,11 +421,16 @@ test('only a listed translator can receive a caption, and invitation snapshots s
   assert.deepEqual(sent.map(x=>[x.source,x.model]),[['subscription','translate'],['api','gpt-6.1-terra']]);
   assert.equal(bot.configure('captionModel',invitation),'ok');
   bot.disconnect();
-  bot=start(captionMenu(api));
-  assert.equal(hooks.callTuning().captionModel,invitation);
-  assert.equal(await hooks.translate('こんにちは',{signal}),null);
-  assert.equal(sent.length,2);
-  bot.disconnect();
+  const prior={...api,chatSource:'subscription',subscriptionChatModel:'translate',
+    auxSource:'subscription',subscriptionCallModel:'translate'};
+  for(const menu of [captionMenu(api),captionMenu(prior,{catalog:{models:[{id:'other'}]}}),
+    captionMenu(prior,{catalog:{ok:false,reason:'connection'}})]){
+    bot=start(menu);
+    assert.equal(hooks.callTuning().captionModel,invitation);
+    assert.equal(await hooks.translate('こんにちは',{signal}),null);
+    assert.equal(sent.length,2);
+    bot.disconnect();
+  }
   bot=start(mixed);
   assert.equal(hooks.callTuning().captionModel,invitation);
   await hooks.translate('こんにちは',{signal});

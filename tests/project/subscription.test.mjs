@@ -336,6 +336,143 @@ test('subscription sight uses three in-call exchanges, current speech and only t
     assert.doesNotMatch(JSON.stringify(turns),/圆片在左边|旧书在桌上|验证码/);
   }
 });
+function offlineSight(t,{beforeReply,unsubscribe}={}){
+  const workers=[],closed=new Set(),turns=[];
+  let threads=0;
+  t.mock.method(globalThis,'fetch',async()=>assert.fail('no API'));
+  t.mock.method(CodexSession.prototype,'start',async function(){workers.push(this);});
+  t.mock.method(CodexSession.prototype,'close',async function(){closed.add(this);});
+  t.mock.method(CodexSession.prototype,'thread',async function({model,effort}){
+    assert.equal(model,'call-choice');assert.equal(effort,'medium');
+    this.threadId='vision-'+(++threads);
+  });
+  t.mock.method(CodexSession.prototype,'rpc',async function(method,{threadId,input}){
+    if(method==='thread/unsubscribe')return unsubscribe?.()??{};
+    if(method==='turn/interrupt')return {};
+    assert.equal(method,'turn/start');assert.ok(!closed.has(this));
+    assert.equal(threadId,this.threadId);
+    assert.deepEqual(input.filter(p=>p.type==='image'),[{type:'image',url:picture}]);
+    const context=JSON.parse(JSON.parse(input[0].text).at(-1).text.split('\n').at(-1));
+    const id='turn-'+turns.length,scene='画面里有一把伞，编号'+turns.length+'。';
+    turns.push({worker:this,threadId,context,scene});
+    if(beforeReply?.(this,threadId,id))return {turn:{id}};
+    const item={type:'agentMessage',phase:'final_answer',text:JSON.stringify({scene})};
+    this.emit('notice','turn/completed',{threadId,turnId:id,turn:{id,status:'completed',items:[item]}});
+    return {turn:{id}};
+  });
+  const shot=(sight,ticket=token())=>sight.frame({version:sight.version,ticket,packet:{}},{openImage:async()=>'/9j/2Q=='});
+  return {workers,closed,turns,shot};
+}
+test('subscription vision rotates its image thread after eight frames and forgets a replaced source',async t=>{
+  const {workers,closed,turns,shot}=offlineSight(t),ctrl=new AbortController();
+  t.after(()=>ctrl.abort());
+  let time=0;
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>time,append:async()=>{}});
+  assert.ok(sight.setView({version:1,on:true}));
+  assert.equal(workers.length,0);
+  for(let i=0;i<9;i++){
+    time+=3000;
+    assert.ok(await shot(sight));assert.equal(sight.scene,turns[i].scene);
+  }
+  assert.equal(workers.length,1);
+  assert.equal(new Set(turns.slice(0,8).map(x=>x.threadId)).size,1);
+  assert.notEqual(turns[7].threadId,turns[8].threadId);
+  assert.equal(turns[8].context.previous,turns[7].scene);
+  time+=121000;
+  assert.ok(await shot(sight));
+  assert.equal(workers.length,1);
+  assert.notEqual(turns[9].threadId,turns[8].threadId);
+  assert.equal(turns[9].context.previous,'');
+  // Two successive screen shares can be different windows.
+  for(const version of [2,3]){
+    assert.ok(sight.setView({version,on:true,screen:true}));
+    assert.ok(await shot(sight));
+    assert.notEqual(turns.at(-1).threadId,turns.at(-2).threadId);
+    assert.equal(turns.at(-1).context.previous,'');
+  }
+  assert.ok(sight.setView({version:4,on:false}));
+  assert.equal(await shot(sight),false);
+  assert.ok(sight.setView({version:5,on:true,screen:true}));
+  assert.ok(await shot(sight));
+  assert.equal(turns.at(-1).context.previous,'');
+  assert.notEqual(turns.at(-1).threadId,turns.at(-2).threadId);
+  ctrl.abort();
+  assert.ok(workers.every(worker=>closed.has(worker)));
+});
+test('GPT-Live subscription reuses its own vision worker, separate from realtime and other calls',async t=>{
+  const {workers,closed,turns,shot}=offlineSight(t);
+  const client=new Client(),liveCtrl=new AbortController(),localCtrl=new AbortController(),done=Promise.withResolvers();
+  t.after(()=>{liveCtrl.abort();localCtrl.abort();});
+  let time=0;
+  const live=await connectSubscription({client,signal:liveCtrl.signal,sdp:'offer',context:{},now:()=>time,onClosed:done.resolve});
+  const local=subscriptionSight({signal:localCtrl.signal,append:async()=>{},now:()=>time});
+  for(const sight of [live.sight,local]){
+    assert.ok(sight.setView({version:1,on:true}));
+    assert.ok(await shot(sight));
+  }
+  time+=3000;
+  assert.ok(await shot(live.sight));
+  assert.equal(workers.length,2);
+  assert.notEqual(turns[0].worker,turns[1].worker);
+  assert.equal(turns[2].threadId,turns[0].threadId);
+  assert.equal(turns[2].context.previous,turns[0].scene);
+  const sent=client.calls.filter(([method])=>method==='thread/realtime/appendText').map(([,p])=>p.text);
+  assert.equal(sent.length,2);
+  assert.ok(sent[1].includes(turns[2].scene));
+  assert.ok(!sent.join('').includes(turns[1].scene));
+  live.close();await done.promise;
+  assert.ok(closed.has(turns[0].worker));assert.ok(!closed.has(turns[1].worker));
+  const ticket=local.ask();
+  assert.ok(await shot(local,ticket));
+  assert.equal(turns[3].threadId,turns[1].threadId);
+  assert.ok((await local.forTurn(ticket,localCtrl.signal)).includes(turns[3].scene));
+  localCtrl.abort();assert.ok(closed.has(turns[1].worker));
+});
+test('vision rejects stale results and abandons interrupted or failed image threads',async t=>{
+  const waiting=Promise.withResolvers();
+  let failRotation=false;
+  const {turns,workers,shot,closed}=offlineSight(t,{
+    beforeReply(client,threadId,id){
+      const old=(threadId,turnId)=>client.emit('notice','turn/completed',{threadId,
+        turn:{id:turnId,status:'completed',items:[{type:'agentMessage',text:'{"scene":"旧画面"}'}]}});
+      if(id==='turn-1')old(threadId,'turn-0');
+      if(id==='turn-2'){waiting.resolve();return true;}
+      if(id==='turn-3')old(turns[2].threadId,'turn-2');
+      if(id==='turn-4'){old(threadId,id);return true;}
+    },
+    unsubscribe(){if(failRotation)throw Error('unavailable');}
+  });
+  const ctrl=new AbortController();
+  t.after(()=>ctrl.abort());
+  let time=0;
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>time,append:async line=>{
+    if(line.includes('旧画面'))throw Error('relay failed');
+  }});
+  sight.setView({version:1,on:true});
+  assert.ok(await shot(sight));
+  time+=3000;
+  assert.ok(await shot(sight));
+  assert.equal(sight.scene,turns[1].scene);
+  time+=3000;
+  const interrupted=shot(sight);
+  await waiting.promise;
+  const ticket=sight.ask();
+  assert.equal(await interrupted,false);
+  assert.ok(await shot(sight,ticket));
+  assert.equal(turns[3].worker,turns[2].worker);
+  assert.notEqual(turns[3].threadId,turns[2].threadId);
+  assert.equal(sight.scene,turns[3].scene);
+  assert.equal(await shot(sight,sight.ask()),false);
+  assert.equal(sight.scene,turns[3].scene);
+  assert.ok(closed.has(workers[0]));
+  assert.ok(await shot(sight,sight.ask()));
+  failRotation=true;
+  time+=121000;
+  assert.ok(await shot(sight,sight.ask()));
+  assert.ok(closed.has(workers[1]));
+  assert.equal(workers.length,3);
+  assert.equal(turns.length,7);
+});
 test('both local dubbing paths use subscription transcripts and only keep heard speech',async t=>{
   for(const language of ['ja','zh']){
     const client=new Client(),ctrl=new AbortController(),finished=Promise.withResolvers();
@@ -399,7 +536,7 @@ test('no frame before opt-in, stale pictures, replays and cross-source changes c
 });
 test('the native subscription browser uses only audio WebRTC plus an authenticated, encrypted still',async t=>{
   const offer='v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fingerprint:sha-256 F1:02\r\na=ice-ufrag:ef65\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n';
-  const control=token(),received=[],prefs={callSound:'vc',sightActive:1.2,sightIdle:27.5};
+  const control=token(),received=[],prefs={callSound:'vc',sightActive:1.2,sightIdle:27.5,sightCameraEdge:1120,sightScreenEdge:1600};
   const instance=createCalls({key:'unused',subscription:true,desktopPort:0,readContext:()=>({}),
     avatar:()=>({decisions:true}),available:()=>false,converterAvailable:()=>true,artwork:()=>null,
     callTuning:()=>prefs,provider:async opts=>{
@@ -412,10 +549,12 @@ test('the native subscription browser uses only audio WebRTC plus an authenticat
   t.after(()=>instance.stop());
   const {origin,hash}=new URL(await instance.invite({desktop:true,video:true}));
   prefs.sightActive=50;prefs.sightIdle=60;
+  prefs.sightCameraEdge=640;prefs.sightScreenEdge=320;
   const post=(path,x)=>fetch(origin+'/api/'+path,{method:'POST',headers:{origin,'Content-Type':'application/json'},body:JSON.stringify(x)});
   const auth={token:hash.slice(1)};
-  const check=await (await post('check',{...auth,sightTiming:{activeMs:1,idleMs:1}})).json();
+  const check=await (await post('check',{...auth,sightTiming:{activeMs:1,idleMs:1},sightEdges:{camera:1,screen:1}})).json();
   assert.deepEqual(check.sightTiming,{activeMs:1200,idleMs:27500});
+  assert.deepEqual(check.sightEdges,{camera:1120,screen:1600});
   assert(!Object.hasOwn(check,'asrPauseMs')&&!Object.hasOwn(check,'senseLanguage'));
   assert.deepEqual(sightPolicy({sightActive:-1,sightIdle:1.12}),{activeMs:2500,idleMs:6000});
   assert.ok(check.subscription);assert.ok(!check.conversion);assert.equal(check.preferred,'native');assert.equal(check.avatar.decisions,false);
@@ -448,7 +587,8 @@ test('the native subscription browser uses only audio WebRTC plus an authenticat
 
 test('a stationary image, a muted camera, the old tick after stop and a hidden static screen do not keep spending quota',async()=>{
   const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
-  const body=code.slice(code.indexOf('async function subscriptionView('),code.indexOf('function stopReply('));
+  const body=code.slice(code.indexOf('async function grabStill('),code.indexOf('async function sendFrame('))+
+    code.slice(code.indexOf('async function subscriptionView('),code.indexOf('function stopReply('));
   let color=20,time=0,shared=true,reads=0;
   const sent=[],timers=[];
   const probe={getContext:()=>({drawImage(){},getImageData(){return {data:new Uint8ClampedArray(32*18*4).fill(color)};}})};
@@ -472,18 +612,117 @@ test('a stationary image, a muted camera, the old tick after stop and a hidden s
   assert.equal(env.sightJob,null);assert.equal(sent.length,2);assert.ok(sent[1].signal.aborted);
 });
 
+test('spoken turns wait for their own image, retain dated observations and release on failure or source changes',async()=>{
+  const ctrl=new AbortController(),records=[];
+  let time=0;
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>time,turnWaitMs:80,append:async()=>{},
+    describe:async (jpeg,screen,signal,context)=>{records.push(context);return jpeg;}});
+  const frame=(ticket,text)=>sight.frame({ticket,version:sight.version,packet:text},{openImage:async packet=>packet});
+  const waitFor=ticket=>sight.forTurn(ticket,ctrl.signal);
+  assert.equal(sight.ask(),undefined);
+  sight.setView({on:true,version:1});
+  const first=sight.ask();
+  assert.ok(await frame(first,'桌上有杯子')); // complete even before the waiter attaches
+  assert.match(await waitFor(first),/^当前画面（约0秒前拍摄）：桌上有杯子$/);
+  time+=3000;
+  const second=sight.ask(),reply=waitFor(second);
+  assert.ok(await frame(token(),'杯子在右边')); // unrelated capture cannot satisfy this turn
+  time+=3000;
+  assert.ok(await frame(second,'桌上空了'));
+  const view=await reply;
+  assert.match(view,/^当前画面（约0秒前拍摄）：桌上空了\n此前画面（约3秒前，仅作回忆）：杯子在右边/);
+  assert.equal(records.at(-1).previousAgeMs,3000);
+  time+=3000;
+  const missing=await waitFor(sight.ask());
+  assert.match(missing,/本轮未取得新画面.*\n此前画面.*桌上空了/);
+  assert.doesNotMatch(missing,/当前画面/);
+  assert.equal(sight.latest(),'');
+  assert.equal(sight.recollections(),missing);
+  const bad=sight.ask();
+  assert.equal(await frame(bad,null),false);
+  assert.match(await waitFor(bad),/^本轮未取得新画面/);
+  const old=waitFor(sight.ask()),fresh=sight.ask();
+  assert.equal(await old,'');
+  assert.ok(await frame(fresh,'桌上空了'));
+  assert.equal((await waitFor(fresh)).match(/桌上空了/g).length,1);
+  time+=121000;
+  const late=sight.ask();
+  assert.ok(await frame(late,'一本书'));
+  assert.doesNotMatch(await waitFor(late),/此前画面/);
+  assert.equal(records.at(-1).previous,'');
+  const pending=waitFor(sight.ask());
+  sight.setView({on:true,screen:true,version:2});
+  assert.equal(await pending,'');assert.equal(sight.latest(),'');
+  const off=waitFor(sight.ask());ctrl.abort();assert.equal(await off,'');
+});
+
+test('only a current turn ticket bypasses the interval without moving the automatic clock',async()=>{
+  const ctrl=new AbortController();
+  let time=0;
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>time,sightTiming:{activeMs:300000,idleMs:300000},
+    append:async()=>{},describe:async jpeg=>jpeg});
+  sight.setView({on:true,version:1});
+  const frame=(ticket,text)=>sight.frame({ticket,version:1,packet:{}},{openImage:async()=>text});
+  assert.ok(await frame(token(),'一只手'));
+  time=30;
+  assert.equal(await frame(token(),'自动观察'),false);
+  const ticket=sight.ask(),response=sight.forTurn(ticket,ctrl.signal);
+  assert.ok(await frame(ticket,'一只手和一只杯子'));
+  assert.match(await response,/^当前画面.*杯子/);
+  assert.equal(await frame(ticket,'复用已消费的请求'),false);
+  time=5000;
+  const another=sight.ask();
+  assert.ok(await frame(another,'手里只剩小勺'));
+  assert.match(await sight.forTurn(another,ctrl.signal),/^当前画面.*小勺/);
+  assert.equal(await frame(token(),'自动观察'),false);
+  time=300000;
+  assert.ok(await frame(token(),'普通观察仍按原间隔更新'));
+  ctrl.abort();
+});
+
+test('aborted, superseded and duplicate requests cannot replace a newer sighting',async()=>{
+  const ctrl=new AbortController(),opened=Promise.withResolvers(),release=Promise.withResolvers();
+  let time=0;
+  const sight=subscriptionSight({signal:ctrl.signal,now:()=>time,append:async()=>{},describe:async jpeg=>jpeg});
+  sight.setView({on:true,version:1});
+  const frame=(ticket,text)=>sight.frame({ticket,version:1,packet:{}},{openImage:async()=>text});
+  const unused=sight.ask(),first=sight.ask();
+  assert.equal(await frame(unused,'迟到的旧问题'),false);
+  const pending=sight.frame({ticket:first,version:1,packet:{}},{openImage:async()=>{
+    opened.resolve();return release.promise;
+  }});
+  await opened.promise;
+  assert.equal(await frame(first,'重复发送'),false);
+  const second=sight.ask();
+  assert.ok(await frame(second,'最新画面'));
+  release.resolve('旧图');assert.equal(await pending,false);
+  assert.match(await sight.forTurn(second,ctrl.signal),/最新画面/);
+  assert.doesNotMatch(sight.latest(),/旧图|重复发送/);
+  const abort=new AbortController(),third=sight.ask(),waiting=sight.forTurn(third,abort.signal);
+  abort.abort();assert.equal(await waiting,'');
+  time+=6000;
+  assert.equal(await frame(third,'已取消的图片'),false);
+  assert.equal(sight.scene,'最新画面');
+  ctrl.abort();
+});
+
 async function sightBrowser(timing,latency=0){
   const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
-  const body=code.slice(code.indexOf('async function subscriptionView('),code.indexOf('function stopReply('));
+  const body=code.slice(code.indexOf('async function grabStill('),code.indexOf('async function sendFrame('))+
+    code.slice(code.indexOf('async function subscriptionView('),code.indexOf('function stopReply('));
   const timers=new Map(),sent=[];
   let time=0,seq=0,color=10;
-  const probe={getContext:()=>({drawImage(){},getImageData(){return {data:new Uint8ClampedArray(32*18*4).fill(color)};}})};
+  const probe={getContext:()=>({drawImage(){},getImageData(){
+    return {data:new Uint8ClampedArray(32*18*4).fill(color)};
+  }})};
   const env={serial:1,camEpoch:1,mode:()=>'active',livePicture:()=>true,control:token(),sightHint:'',sightJob:null,
     $:()=>({readyState:3,paused:false}),camTrack:{},note(){},AbortController,
     setTimeout(fn,ms){timers.set(++seq,{fn,at:time+ms});return seq;},clearTimeout(id){timers.delete(id);},
     newControl:token,performance:{now:()=>time},document:{visibilityState:'visible',createElement:()=>probe},window:{},
-    post:async()=>({accepted:true}),sendFrame:async event=>{
-      sent.push({at:time,version:event.version,color});
+    post:async(path,data)=>{
+      return {accepted:true};
+    },sendFrame:async event=>{
+      sent.push({at:time,version:event.version,color,ticket:event.ticket,signal:event.signal});
       color=(color+40)%240;
       if(latency)await new Promise(resolve=>env.setTimeout(resolve,latency));
       return {accepted:!event.signal.aborted};
@@ -501,9 +740,18 @@ async function sightBrowser(timing,latency=0){
   }
   const view=runInNewContext(body+'\nsubscriptionView',env);
   await view(1,true,false,timing);
-  return {advance,sent,times:()=>sent.map(e=>e.at),hear:()=>env.sightJob.hear(),
+  return {advance,sent,times:()=>sent.map(e=>e.at),hear:ticket=>env.sightJob.hear(ticket),
     share:(on,screen=false)=>view(++env.camEpoch,on,screen,timing),setColor:c=>{color=c;}};
 }
+test('a local transcript grabs the current view immediately, once per ticket and independently of idle timing',async()=>{
+  const a=await sightBrowser({activeMs:300000,idleMs:6000});
+  await a.advance(580);a.setColor(45);
+  const ticket=token();await a.hear(ticket);await a.hear(ticket);
+  assert.deepEqual(a.times(),[380,580]);
+  assert.equal(a.sent[1].ticket,ticket);assert.equal(a.sent[1].color,45);
+  await a.advance(6380);
+  assert.deepEqual(a.times(),[380,580,6380]);
+});
 test('subscription sight defaults to 2.5s during speech and 6s otherwise, preserving explicit previous values',async()=>{
   assert.deepEqual(sightPolicy(),{activeMs:2500,idleMs:6000});
   assert.deepEqual(sightPolicy({sightActive:5.2,sightIdle:14.8}),{activeMs:5200,idleMs:14800});
@@ -533,11 +781,22 @@ test('fragmented speech during cooldown only triggers one check of the latest pi
   await a.advance(2679);assert.deepEqual(a.times(),[380]);
   await a.advance(2680);assert.deepEqual(a.times(),[380,2680]);assert.equal(a.sent[1].color,121);
   a.setColor(121);a.hear();await a.advance(5400);
-  assert.deepEqual(a.times(),[380,2680]);
+  assert.deepEqual(a.times(),[380,2680,4980]);
   a.setColor(148);a.hear();await a.advance(5500);await a.share(true,true);
-  await a.advance(5880);assert.deepEqual(a.times(),[380,2680,5880]);assert.equal(a.sent[2].version,2);
+  await a.advance(5880);assert.deepEqual(a.times(),[380,2680,4980,5880]);assert.equal(a.sent[3].version,2);
   a.hear();await a.share(false);await a.advance(30000);
-  assert.deepEqual(a.times(),[380,2680,5880]);
+  assert.deepEqual(a.times(),[380,2680,4980,5880]);
+});
+test('local speech preempts busy background and older speech uploads even on a static view',async()=>{
+  const a=await sightBrowser({activeMs:1500,idleMs:6000},1000);
+  await a.advance(500);a.setColor(10);a.hear(token());
+  await wait(0);
+  await a.advance(900);a.setColor(10);const last=token();a.hear(last);
+  await wait(0);
+  assert.deepEqual(a.times(),[380,500,900]);
+  assert.deepEqual(a.sent.map(e=>e.signal.aborted),[true,true,false]);
+  assert.equal(a.sent[2].ticket,last);
+  a.setColor(10);await a.advance(8000);assert.deepEqual(a.times(),[380,500,900]);
 });
 test('slow sight requests never overlap and speech only queues a check, never an older image',async()=>{
   const a=await sightBrowser({activeMs:1000,idleMs:12000},2300);

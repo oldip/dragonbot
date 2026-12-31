@@ -8,6 +8,7 @@ import {createCalls} from '../../src/calls/live.mjs';
 import {asrAvailable,asrFiles,asrManifest,localSession,maxPcm,qwenAsr,qwenAsrFiles,senseAsr,startAsr} from '../../src/calls/local-asr.mjs';
 import {speechSamples} from '../../src/calls/local-asr-gate.mjs';
 import {chineseFor} from '../../src/chinese.mjs';
+import {callTranscript} from '../../src/calls/local-asr-runtime.mjs';
 import {parseCompanion,installCompanion} from '../../src/companion.mjs';
 import {createDialogue} from '../../src/chat/dialogue.mjs';
 import {answer} from '../../src/chat/model.mjs';
@@ -32,6 +33,28 @@ test('local ASR is explicit, separate from API chat and never inferred from an o
   assert.throws(()=>createCalls({localAsr:true}));
   assert(!asrAvailable('no-test-asr-model'));
   assert.throws(()=>startAsr({dir:'no-test-asr-model'}),/unavailable/);
+});
+
+test('SenseVoice call vocabulary fixes direct greetings without rewriting ordinary mentions or Qwen',()=>{
+  for(const [heard,expected] of [
+    ['嗯，大飞鱼。','嗯，大肥鱼。'],
+    ['大飞宇，今天吃什么？','大肥鱼，今天吃什么？'],
+    ['龙粮，陪我打会儿游戏。','龙娘，陪我打会儿游戏。'],
+    ['大飞鱼帮我看一下。','大肥鱼帮我看一下。'],
+    ['你好，大贼鱼。','你好，大肥鱼。'],
+    ['嘿，龙粮，你在吗？','嘿，龙娘，你在吗？'],
+    ['龙鸟。','龙娘。'],
+    ['龙良早安！大非鱼醒醒。','龙娘早安！大肥鱼醒醒。']
+  ]){
+    const raw=' <|zh|><|NEUTRAL|><|Speech|>'+heard+' ';
+    assert.equal(callTranscript(senseAsr,raw),expected);
+    assert.equal(callTranscript(qwenAsr,raw),heard);
+    assert.equal(callTranscript(senseAsr,expected),expected);
+  }
+  for(const line of ['我刚刚看到一条大飞鱼。','大飞鱼能飞多远？','我说的是大肥鱼，它听成了大飞鱼。',
+    '中华龙鸟。','龙年快乐！','今年是龙年。','你好，大肥龙。','大肥鱼和龙娘。','']){
+    assert.equal(callTranscript(senseAsr,line),line);
+  }
 });
 
 test('local decoders share the detector but require only their own verified model files',()=>{
@@ -115,7 +138,7 @@ test('the audio worklet ignores silence and clicks, discards a muted partial wor
 
 // Test the page's enable/disable path as well as the processor running in
 // its own realm. The fallback is used by some embedded mobile browsers.
-async function browserMic(worklet,asrPauseMs){
+async function browserMic(worklet,asrPauseMs,boundary){
   const window={},packets=[];
   const channel={connect(){},disconnect(){}};
   let push;
@@ -128,7 +151,7 @@ async function browserMic(worklet,asrPauseMs){
   if(worklet){
     let Processor;
     ctx.audioWorklet={async addModule(){
-      runInNewContext(micScript,{sampleRate:ctx.sampleRate,AudioWorkletProcessor:class{port={};},
+      runInNewContext(micScript,{sampleRate:ctx.sampleRate,currentTime:1,AudioWorkletProcessor:class{port={};},
         registerProcessor(name,ctor){Processor=ctor;}});
     }};
     window.AudioWorkletNode=class{
@@ -141,10 +164,10 @@ async function browserMic(worklet,asrPauseMs){
       connect(){} disconnect(){}
     };
   }
-  runInNewContext(micScript,{window,AudioWorkletNode:window.AudioWorkletNode,AbortController});
+  runInNewContext(micScript,{window,AudioWorkletNode:window.AudioWorkletNode,AbortController,performance});
   const mic=await window.AstraLocalMic(ctx,{},(pcm,entry)=>{
     packets.push({...entry,bytes:pcm.byteLength});
-  },reason=>assert.fail(reason),asrPauseMs);
+  },reason=>assert.fail(reason),asrPauseMs,boundary);
   mic.enable(true);
   const feed=(frames,volume=0)=>push(new Float32Array(frames*320).fill(volume));
   return {mic,packets,feed};
@@ -173,12 +196,14 @@ for(const worklet of [true,false]){
 }
 
 test('a pause straddling a 14-second packet boundary is counted once and closes the same phrase',async()=>{
-  const {mic,packets,feed}=await browserMic(true,800);
+  const ends=[];
+  const {mic,packets,feed}=await browserMic(true,800,(seq,ms)=>ends.push([seq,ms]));
   feed(680,.12);feed(39);await wait(0);
   assert.equal(packets.length,1);
   assert(packets[0].more);
   feed(1);await wait(0);
   assert.deepEqual(packets.map(x=>[x.phrase,x.more]),[[1,true],[1,false]]);
+  assert.deepEqual(ends,[[2,800]]);
   assert(packets.every(x=>x.bytes>=3200&&x.bytes<=maxPcm));
   mic.close();
 });
@@ -251,6 +276,45 @@ async function fixture(t,overrides={}){
   return {post,json,instance,auth,request,inputs,asked,commits,workers,words,start,seal,packet,hear,next,play,ack,reaction};
 }
 
+test('each local ASR route keeps the companion streaming settings captured at invitation time',async t=>{
+  for(const source of ['api','deepseek','custom','subscription']){
+    const enabled=['api','subscription'].includes(source);
+    const prefs={modelStreaming:enabled,audioStreaming:!enabled,topicsEnabled:false};
+    const f=await fixture(t,{subscription:source==='subscription',localService:source,callTuning:()=>prefs});
+    Object.assign(prefs,{modelStreaming:!enabled,audioStreaming:enabled});
+    const check=await f.json('check',f.auth);
+    assert.equal(check.modelStreaming,undefined);assert.equal(check.audioStreaming,undefined);
+    Object.assign(f.request,{modelStreaming:!enabled,audioStreaming:enabled});
+    await f.start();await f.play();
+    f.words.push('要去哪里呢？');await f.hear(1);await f.play();
+    assert.equal(typeof f.asked[0].onSpeechText==='function',enabled,source);
+    assert.equal(f.asked[0].modelStreaming,undefined);
+    f.instance.stop('ended',false);
+  }
+});
+
+test('timing follows the temporary switch and returns only durations on the encrypted reply',async t=>{
+  for(const enabled of [true,false]){
+    const f=await fixture(t,{callTuning:()=>({callTiming:!enabled,topicsEnabled:false})});
+    assert.equal(!!(await f.json('check',f.auth)).callTiming,!enabled);
+    if(enabled)f.request.callTiming=true;
+    await f.start(!enabled);
+    assert.equal((await f.play()).timing,undefined);
+    f.words.push('大肥鱼，','去海边吗？');
+    await f.hear(1,1,true);await f.hear(2,1);
+    const {timing}=await f.play();
+    if(enabled){
+      assert.deepEqual(Object.keys(timing).sort(),['asrMs','hostMs','seq','ttsMs']);
+      assert.equal(timing.seq,2);
+      assert.ok(timing.hostMs>=timing.asrMs+timing.ttsMs);
+    }else assert.equal(timing,undefined);
+    assert.doesNotMatch(JSON.stringify(f.asked),/asrMs|hostMs|ttsMs|timing/);
+    f.instance.stop('ended',false);
+    assert.doesNotMatch(JSON.stringify(f.commits),/asrMs|hostMs|ttsMs|timing/);
+    assert.equal(f.commits.length,enabled?0:1);
+  }
+});
+
 test('all local ASR providers use the separate encrypted auxiliary channel. No rules enter speech, phone or memory',async t=>{
   for(const mode of ['full','reduced','hidden','disabled','zero','custom','api','subscription']){
     const source=['custom','api','subscription'].includes(mode)?mode:'deepseek';
@@ -321,7 +385,7 @@ test('warm-up reuses one recognizer and cancelling a never-answered link release
 });
 test('the invitation pins its CPU decoder and timing through check, warm and answer, ignoring client overrides',async t=>{
   for(const [model,language,ms] of [[qwenAsr,'zh',420],[senseAsr,'auto',820],[senseAsr,'zh',600]]){
-    const saved=ms===600?{}:{asrModel:model,senseLanguage:language,asrPauseMs:ms};
+    const saved=ms===600?{}:{asrModel:model,senseLanguage:language,asrPauseMs:ms,sightCameraEdge:864,sightScreenEdge:1600};
     const checks=[],started=[];
     const f=await fixture(t,{
       callTuning:()=>({...saved,topicsEnabled:false}),
@@ -331,11 +395,13 @@ test('the invitation pins its CPU decoder and timing through check, warm and ans
         return {ready:Promise.resolve(),close(){}};
       }
     });
-    Object.assign(saved,{asrModel:model===senseAsr?qwenAsr:senseAsr,senseLanguage:language==='zh'?'auto':'zh',asrPauseMs:1600});
+    Object.assign(saved,{asrModel:model===senseAsr?qwenAsr:senseAsr,senseLanguage:language==='zh'?'auto':'zh',asrPauseMs:1600,
+      sightCameraEdge:1728,sightScreenEdge:720});
     Object.assign(f.auth,saved);Object.assign(f.request,saved);
     const result=await f.json('check',f.auth);
     assert(result.asrReady);
     assert.equal(result.asrPauseMs,ms);
+    assert.deepEqual(result.sightEdges,ms===600?{camera:720,screen:1728}:{camera:864,screen:1600});
     assert(!Object.hasOwn(result,'senseLanguage'));
     assert(!Object.hasOwn(result,'asrModel'));
     await f.start(false);
@@ -522,17 +588,23 @@ test(service+' local ASR accepts only an active view and disabling memory still 
   assert.equal(info.localService,service);assert.equal(!!info.subscription,service==='subscription');
   assert.equal(info.localAsr,true);assert.equal(info.preferred,'ja');
   assert.deepEqual(info.sightTiming,{activeMs:2500,idleMs:6000});
+  assert.deepEqual(info.sightEdges,{camera:720,screen:1728});
   assert.equal((await f.post('session',{...f.request,sdp:'no native peer'})).status,400);
   await f.start(false);await f.play();
   const ticket=token(),version=1;
-  const jpg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(200),Buffer.from([255,217])]);
+  const jpg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(512*1024),Buffer.from([255,217])]);
   const frame={ticket,version,packet:await f.seal('sight:1:'+ticket,jpg)};
   assert(!(await f.json('frame',frame)).accepted);
   assert((await f.json('view',{version,on:true,screen:true})).accepted);
-  assert((await f.json('frame',frame)).accepted);
   f.words.push('我屏幕上有什么？','那我们什么时候出发？');
-  assert(await f.hear(1));await f.play();
-  assert.equal(f.asked[0].subscriptionView,'有一枚贝壳。');
+  assert(await f.hear(1));
+  const {sightTicket}=await f.next('listening');
+  assert.match(sightTicket,/^[a-f0-9]{48}$/);
+  if(service==='deepseek'){await wait(560);assert.equal(f.asked.length,0);}
+  const packet=await f.seal('sight:1:'+sightTicket,jpg);
+  assert((await f.json('frame',{version,ticket:sightTicket,packet})).accepted);
+  await f.play();
+  assert.match(f.asked[0].subscriptionView,/当前画面（约\d+秒前拍摄）：有一枚贝壳。/);
   assert(f.asked[0].screen&&!f.asked[0].frame);
   assert((await f.json('view',{version:2,on:false})).accepted);
   assert(!(await f.json('frame',frame)).accepted);
@@ -577,6 +649,82 @@ test('local speech controls see raw ASR before script conversion for the text mo
     assert.equal(sent,expected);
     bot.disconnect();
   }
+});
+
+test('a transcript ticket preempts an unfinished idle observation even during a long sight cooldown',async t=>{
+  let clock=Date.now();
+  const started=Promise.withResolvers(),old=Promise.withResolvers(),contexts=[];
+  const f=await fixture(t,{subscription:false,localService:'deepseek',now:()=>clock,
+    callTuning:()=>({sightActive:300,sightIdle:300,topicsEnabled:false}),
+    describe:async(jpeg,screen,signal,context)=>{
+      contexts.push(context);
+      if(from64(jpeg)[3]===1){started.resolve(signal);return old.promise;}
+      return '手里拿着蓝色水杯。';
+    }});
+  await f.start(false);await f.play();
+  const version=1;
+  assert.ok((await f.json('view',{version,on:true})).accepted);
+  const send=async(ticket,pixel)=>{
+    const jpg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(200,pixel),Buffer.from([255,217])]);
+    return f.json('frame',{ticket,version,packet:await f.seal('sight:1:'+ticket,jpg)});
+  };
+  const pending=send(token(),1);
+  try{
+    const signal=await Promise.race([started.promise,pending.then(()=>assert.fail('idle observation never started'))]);
+    clock+=80;
+    f.words.push('我现在拿着什么？');
+    assert.ok(await f.hear(1));
+    const {sightTicket}=await f.next('listening');
+    // Let the reply start waiting for the upload. The ordinary five-minute
+    // sampling interval must neither skip that wait nor block the new image.
+    await wait(70);
+    assert.equal(f.asked.length,0);
+    assert.ok((await send(sightTicket,2)).accepted);
+    assert.ok(signal.aborted);
+  }finally{old.resolve('手里拿着一把红伞。');}
+  assert.equal((await pending).accepted,false);
+  await f.play();
+  assert.equal(f.asked.length,1);
+  assert.match(f.asked[0].subscriptionView,/当前画面.*蓝色水杯/);
+  assert.equal(contexts[1].currentUser,'我现在拿着什么？');
+  clock+=1000;
+  f.words.push('看清了吗？');
+  assert.ok(await f.hear(2));
+  const {sightTicket}=await f.next('listening');
+  assert.ok((await send(sightTicket,3)).accepted);
+  await f.play();
+  assert.equal(contexts[2].previous,'手里拿着蓝色水杯。');
+  assert.doesNotMatch(f.asked[1].subscriptionView,/红伞/);
+});
+
+test('changing the view while waiting reissues one ticket and never answers from the old camera',async t=>{
+  const old=Promise.withResolvers(),started=Promise.withResolvers();
+  const f=await fixture(t,{subscription:false,localService:'deepseek',
+    describe:async(jpeg,screen)=>{
+      if(screen)return '屏幕上是白色花朵。';
+      started.resolve();return old.promise;
+    }});
+  await f.start(false);await f.play();
+  const send=async({version,sightTicket:ticket})=>{
+    const jpg=Buffer.concat([Buffer.from([255,216,255]),Buffer.alloc(200),Buffer.from([255,217])]);
+    return f.json('frame',{ticket,version,packet:await f.seal('sight:'+version+':'+ticket,jpg)});
+  };
+  assert.ok((await f.json('view',{version:1,on:true,screen:false})).accepted);
+  f.words.push('现在是什么颜色？');
+  assert.ok(await f.hear(1));
+  const camera=await f.next('listening'),pending=send(camera);
+  await started.promise;
+  try{
+    assert.ok((await f.json('view',{version:2,on:true,screen:true})).accepted);
+    const screen=await f.next('listening');
+    assert.equal(screen.version,2);assert.notEqual(screen.sightTicket,camera.sightTicket);
+    assert.ok((await send(screen)).accepted);
+  }finally{old.resolve('红色杯子。');}
+  assert.equal((await pending).accepted,false);
+  await f.play();
+  assert.equal(f.asked.length,1);assert.equal(f.asked[0].question,'现在是什么颜色？');
+  assert.match(f.asked[0].subscriptionView,/白色花朵/);assert.doesNotMatch(f.asked[0].subscriptionView,/杯子/);
+  assert.equal((await f.post('end')).status,200);
 });
 
 test('closing a local session cancels an in-flight recognition result without committing any transcript',async()=>{

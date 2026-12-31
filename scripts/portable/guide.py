@@ -2,8 +2,8 @@
 def intro(full):
     edition = '完整绿色版' if full else '轻量绿色版'
     speech = '''要用本地配音或 DeepSeek 通话，在「通话中心」选择中文或日语。
-  中文默认用大肥鱼 · Breeze TTS 2，日语默认用银龙 · Irodori。也能改用 VoxCPM 2。
-  三套配音需要 NVIDIA 显卡及支持 CUDA 13 的驱动。Breeze 还需 BF16。首次加载模型需要一些时间。
+  中文默认用大肥鱼 · Breeze TTS 2，日语默认用银龙 · Irodori。
+  两套配音需要 NVIDIA 显卡及支持 CUDA 13 的驱动。Breeze 还需 BF16。首次加载模型需要一些时间。
   SenseVoice 和 Qwen3-ASR 都使用 CPU。可在「通话设置」选择。''' if full else '''本包适合文字聊天、QQ 私聊和 GPT-Live 原生通话。包含 SenseVoice，未附 Qwen3-ASR 和本地配音。
   想用大肥鱼的 DeepSeek 本地识别通话或中日语配音，请下载完整绿色版。'''
     return f'''DragonBot   ·   {edition}   ·   Windows x64
@@ -44,8 +44,10 @@ def intro(full):
   若解压工具报路径过长，请将 ZIP 放在磁盘根目录附近，在该目录打开 PowerShell 执行
   tar.exe -xf .\\DragonBot-Win64-Portable{'' if full else '-Lite'}.zip
 
-  使用说明见 app\\docs\\使用说明.md。包内资源各有许可，供个人非商业体验。
-  分享时保留 app\\NOTICE.txt、app\\licenses 和各组件附带的许可及署名。
+  使用说明见 app\\docs\\使用说明.md。绿色版内置的角色美术仅限非商业使用，整包供个人非商业体验。
+  自研代码、两条内置参考音、项目图标和三张界面截图的 MIT 许可见 app\\LICENSE。
+  具体授权范围和第三方声明见 app\\docs\\THIRD_PARTY_NOTICES.md。
+  分享时请保留上述文件、app\\NOTICE.txt、app\\licenses 和各组件附带的许可及署名。
   https://github.com/Silverdragon003/dragonbot'''
 
 
@@ -56,11 +58,16 @@ def notice(stage, full):
         'licenses/installer-origins.json 记录制作时使用的安装资源、校验值和上游地址，可能含未随本版分发的组件。\n'
         '实际随包文件及校验值见 runtime/checksums.json。部分许可在 licenses，其余见对应组件目录。\n'
     ) + text[b:]
+    text = text.replace(
+        '各组件、角色美术及参考音保留各自原有权利。',
+        '第三方组件和角色美术按各自许可使用。内置参考音、项目图标和界面截图的 MIT 授权范围见 docs/THIRD_PARTY_NOTICES.md。'
+    )
     text = text.replace('包内保留所需原始文件。安装器在本机将贴图与绑定信息整理为通话形象', '构建时将上游贴图与绑定信息整理为通话形象')
     text = text.replace('安装后各形象的', 'local/avatar 内各形象的')
     text = text.replace('npm 依赖以原始 tgz 提供，详见各包和锁文件。', 'npm 依赖请查阅随包的许可证及上游项目。')
     text = text.replace('保留原始压缩包、GPL 许可及 README', '随附 GPL 许可及 README')
     if full:
+        text = text.replace('VoxCPM 2、Irodori-TTS', 'Irodori-TTS')
         text = text[:text.index('运行环境包含 uv、')] + (
             '运行时包含 python-build-standalone、PyTorch、torchaudio 等。Python 依赖和 CUDA 库适用各自许可。\n'
             '仅保留推理环境，省去开发头文件、安装缓存和部分前端资源。各模块原有许可证见 local/tts/lib 中对应包与 dist-info 目录。\n'

@@ -8,26 +8,120 @@ $script:importSerial=0
 $script:voiceForms=@{
     voice=@{language=$uiImportLanguages;zh=$uiImportModelZh;ja=$uiImportModelJa
         zhField=$uiImportZhField;jaField=$uiImportJaField;refField=$uiImportTranscriptField
-        text=$uiImportRefText;warning=$uiImportModelWarning}
+        text=$uiImportRefText;warning=$uiImportModelWarning;stylePanel=$uiImportStyles;scroll=$uiImportBody;styles=@{}}
     voiceEdit=@{language=$uiVoiceEditLanguages;zh=$uiVoiceEditModelZh;ja=$uiVoiceEditModelJa
         zhField=$uiVoiceEditZhField;jaField=$uiVoiceEditJaField;refField=$uiVoiceEditTranscriptField
-        text=$uiVoiceEditRefText;warning=$uiVoiceEditModelWarning}
+        text=$uiVoiceEditRefText;warning=$uiVoiceEditModelWarning;stylePanel=$uiVoiceEditStyles;scroll=$uiVoiceEditBody;styles=@{}}
+}
+$script:voiceTones='quiet','warm','tease','bright','soft'
+function Set-VoiceStyleFields($fields,$value){
+    $script:settingVoiceStyle=$true
+    try{
+        Set-MemoryField $fields.prompt ([string]$value.prompt)
+        Set-MemoryField $fields.temperature ([string]$value.temperature)
+        $fields.dynamic.IsChecked=[bool]$value.dynamic
+        foreach($tone in $script:voiceTones){Set-MemoryField $fields[$tone] ([string]$value.tones.$tone)}
+    }finally{$script:settingVoiceStyle=$false}
+}
+function Update-VoiceStyleButtons {
+    if($script:settingVoiceStyle){return}
+    if($script:importPanel.kind -eq 'voiceEdit'){
+        Set-VoiceEditStatus ''
+        Update-VoiceEditButtons
+    }elseif($script:importPanel.kind -eq 'voice'){
+        Update-VoiceImportButtons
+    }
+}
+# No single shared input buffer: switching between models or languages must keep
+# both drafts, and the editor must never reuse fields from the import dialog.
+foreach($form in $script:voiceForms.Values){
+    foreach($lang in 'zh','ja'){
+        $card=$window.FindResource('VoiceStyleEditor').LoadContent()
+        [void]$form.stylePanel.Children.Add($card)
+        $fields=@{card=$card}
+        foreach($name in @('Body','Heading','Summary','Prompt','Dynamic','Tones','Sampling','Temperature','Range','Restore','Clear')+$script:voiceTones){
+            $fields[$name]=$card.FindName($name.Substring(0,1).ToUpperInvariant()+$name.Substring(1))
+        }
+        $form.styles[$lang]=$fields
+        $fields.heading.Text=if($lang -eq 'zh'){'中文风格 · Breeze'}else{'日语风格 · Irodori'}
+        if($lang -ne 'zh'){$fields.sampling.Visibility='Collapsed'}
+        foreach($field in @('prompt','temperature')+$script:voiceTones){
+            $fields[$field].Add_TextChanged({Update-VoiceStyleButtons})
+        }
+        $fields.dynamic.Add_Checked({Update-VoiceStyleButtons})
+        $fields.dynamic.Add_Unchecked({Update-VoiceStyleButtons})
+        $fields.clear.Tag=$lang
+        $fields.restore.Tag=$lang
+        $fields.clear.Add_Click({
+            $current=$script:voiceForms[$script:importPanel.kind].styles[$this.Tag]
+            Set-VoiceStyleFields $current $null
+            Update-VoiceStyleButtons
+        })
+        $fields.restore.Add_Click({
+            $current=$script:voiceForms[$script:importPanel.kind].styles[$this.Tag]
+            Set-VoiceStyleFields $current $current.preset
+            Update-VoiceStyleButtons
+        })
+        $fields.body.Tag=$form.scroll
+        $fields.body.Add_Expanded({
+            $this.UpdateLayout()
+            $scroll=$this.Tag
+            $top=$this.TranslatePoint([Windows.Point]::new(0,0),$scroll).Y
+            $scroll.ScrollToVerticalOffset($scroll.VerticalOffset+$top-10)
+        })
+    }
+}
+function Get-VoiceStyleDraft($fields,$lang){
+    $value=@{prompt=$fields.prompt.Text.Trim();dynamic=[bool]$fields.dynamic.IsChecked;tones=@{}}
+    foreach($tone in $script:voiceTones){$value.tones[$tone]=$fields[$tone].Text.Trim()}
+    $temperature=$fields.temperature.Text.Trim()
+    if($lang -eq 'zh' -and $temperature){
+        $number=0.0
+        $valid=[double]::TryParse($temperature,[Globalization.NumberStyles]::AllowDecimalPoint,
+            [Globalization.CultureInfo]::InvariantCulture,[ref]$number)
+        if(!$valid -or [double]::IsNaN($number) -or $number -lt 0.1 -or $number -gt 2){return $null}
+        $value.temperature=$number
+    }
+    return $value
+}
+function Test-VoiceStyleChanged($value,$saved){
+    if(!$value){return $false}
+    if($value.prompt -cne [string]$saved.prompt -or $value.dynamic -ne [bool]$saved.dynamic -or
+       $value.temperature -ne $saved.temperature){return $true}
+    foreach($tone in $script:voiceTones){
+        if($value.tones[$tone] -cne [string]$saved.tones.$tone){return $true}
+    }
+    return $false
+}
+function Test-BreezeModel([string]$model){
+    return $model -in 'breeze','breeze-int4'
 }
 function Set-VoiceModels([string]$kind,$clip){
     $form=$script:voiceForms[$kind]
+    $form.scroll.ScrollToTop()
     foreach($lang in 'zh','ja'){
+        $fields=$form.styles[$lang]
+        $fields.body.IsExpanded=$false
+        $fields.preset=$clip.presetStyles.$lang
+        $fields.restore.Content=if($lang -eq 'ja' -and $clip.id -ne 'iro'){'使用银龙预设'}else{'恢复预设'}
+        $fields.restore.Visibility=if($fields.preset){'Visible'}else{'Collapsed'}
+        Set-VoiceStyleFields $fields $clip.voiceStyles.$lang
         $box=$form[$lang]
         $chosen=Get-VoiceModel $clip $lang
         $installed=$script:speechEngines.models
-        foreach($item in $box.Items){
-            $id=[string]$item.Tag
-            $item.Content=Get-VoiceModelName $id
-            if($installed -and !$installed.$id){$item.Content+='（未安装）'}
-        }
-        if(!$clip -and $installed -and !$installed.$chosen){
-            foreach($item in $box.Items){
-                if($installed.([string]$item.Tag)){$chosen=$item.Tag;break}
-            }
+        $box.Items.Clear()
+        foreach($id in $script:voiceModelChoices[$lang]){
+            $legacyMissing=$id -eq 'voxcpm' -and !$installed.voxcpm
+            if($legacyMissing -and $chosen -ne $id){continue}
+            # Keep a missing legacy route intact until the owner explicitly changes it.
+            $item=[Windows.Controls.ComboBoxItem]::new()
+            $item.Tag=$id
+            if($id -eq 'breeze-int4'){$item.ToolTip='显存 8 GB 及以下推荐 INT4，可与原版共用 Python 环境。'}
+            if($id -eq 'breeze'){$item.ToolTip='原版 Breeze TTS 2（BF16）'}
+            $item.IsEnabled=!$legacyMissing
+            $item.Content=if($legacyMissing){'原模型不可用'}else{Get-VoiceModelName $id}
+            if(!$legacyMissing -and $installed -and !$installed.$id){$item.Content+='（未安装）'}
+            [void]$box.Items.Add($item)
         }
         $box.SelectedValue=$chosen
     }
@@ -41,27 +135,47 @@ function Get-VoiceDraft([string]$kind){
     if($language -in 'zh','both'){$models.zh=$form.zh.SelectedItem.Tag}
     if($language -in 'ja','both'){$models.ja=$form.ja.SelectedItem.Tag}
     $draft=@{ttsModels=$models}
-    if($models.zh -eq 'breeze'){$draft.refText=$form.text.Text.Trim()}
+    if(Test-BreezeModel $models.zh){
+        $draft.refText=$form.text.Text.Trim()
+    }
+    $styles=@{}
+    foreach($lang in $models.Keys){
+        if($models[$lang] -eq 'irodori' -or (Test-BreezeModel $models[$lang])){$styles[$lang]=Get-VoiceStyleDraft $form.styles[$lang] $lang}
+    }
+    if($styles.Count){$draft.voiceStyles=$styles}
     return $draft
 }
-function Update-VoiceModels([string]$kind){
+function Update-VoiceModels([string]$kind,$draft){
     $form=$script:voiceForms[$kind]
-    $draft=Get-VoiceDraft $kind
     $models=$draft.ttsModels
     $form.zhField.Visibility=if($models.zh){'Visible'}else{'Collapsed'}
     $form.jaField.Visibility=if($models.ja){'Visible'}else{'Collapsed'}
-    $form.refField.Visibility=if($models.zh -eq 'breeze'){'Visible'}else{'Collapsed'}
+    $form.refField.Visibility=if(Test-BreezeModel $models.zh){'Visible'}else{'Collapsed'}
+    $valid=$true
+    foreach($lang in 'zh','ja'){
+        $fields=$form.styles[$lang]
+        $show=$models[$lang] -eq 'irodori' -or (Test-BreezeModel $models[$lang])
+        $fields.card.Visibility=if($show){'Visible'}else{'Collapsed'}
+        if(!$show){continue}
+        $style=$draft.voiceStyles[$lang]
+        $fields.tones.Visibility=if($fields.dynamic.IsChecked){'Visible'}else{'Collapsed'}
+        $fields.summary.Text=if(!$style){'请检查采样温度'}elseif($style.dynamic){'动态情绪'}
+            elseif($style.prompt){'使用基础提示词'}else{'仅用参考音'}
+        $fields.range.Foreground=$fields.summary.Foreground=if($style){$window.FindResource('Muted')}else{'#A6403D'}
+        if(!$style){$valid=$false}
+    }
     $missing=@(foreach($id in $models.Values){
-        if($script:speechEngines.models -and !$script:speechEngines.models.$id){Get-VoiceModelName $id}
+        if($id -and $script:speechEngines.models -and !$script:speechEngines.models.$id){Get-VoiceModelName $id}
     })
     $form.warning.Visibility=if($missing.Count){'Visible'}else{'Collapsed'}
-    $form.warning.Text=if($missing.Count){(($missing | Select-Object -Unique) -join '、')+' 尚未安装。可以先保存，安装后才能合成。'}else{''}
-    return ($models.Count -gt 0 -and $null -notin $models.Values -and ($models.zh -ne 'breeze' -or [bool]$draft.refText))
+    $form.warning.Text=if($missing -contains 'VoxCPM 2'){'原声线使用的 VoxCPM 2 不可用。可以保留原设置，或改选其他模型后保存。'}
+        elseif($missing.Count){(($missing | Select-Object -Unique) -join '、')+' 尚未安装。可以先保存，安装后才能合成。'}else{''}
+    return ($valid -and $models.Count -gt 0 -and $null -notin $models.Values -and (!(Test-BreezeModel $models.zh) -or [bool]$draft.refText))
 }
 function Update-VoiceImportButtons {
     $pending=$script:importPanel
     if($pending.kind -ne 'voice' -or $pending.request -or $pending.sync){return}
-    $valid=Update-VoiceModels 'voice'
+    $valid=Update-VoiceModels 'voice' (Get-VoiceDraft 'voice')
     $uiImportConfirm.IsEnabled=$pending.ready -and $valid -and [bool]$uiImportName.Text.Trim()
 }
 foreach($box in $uiImportLanguages,$uiImportModelZh,$uiImportModelJa){
@@ -92,13 +206,14 @@ function Update-VoiceEditButtons {
     $name=$uiVoiceEditName.Text.Trim()
     # WPF may raise SelectionChanged before SelectedValue is committed.
     $language=$uiVoiceEditLanguages.SelectedItem.Tag
-    $valid=Update-VoiceModels 'voiceEdit'
     $draft=Get-VoiceDraft 'voiceEdit'
+    $valid=Update-VoiceModels 'voiceEdit' $draft
     $changed=$name -cne $clip.name -or $language -cne $edit.language
     foreach($lang in $draft.ttsModels.Keys){
         if($draft.ttsModels[$lang] -cne (Get-VoiceModel $clip $lang)){$changed=$true}
+        if(Test-VoiceStyleChanged $draft.voiceStyles.$lang $clip.voiceStyles.$lang){$changed=$true}
     }
-    if($draft.ttsModels.zh -eq 'breeze' -and $draft.refText -cne $clip.refText){$changed=$true}
+    if((Test-BreezeModel $draft.ttsModels.zh) -and $draft.refText -cne $clip.refText){$changed=$true}
     $uiVoiceEditSave.IsEnabled=$canEdit -and ($edit.operation -ne 'update' -or ($name -and $language -and $valid -and $changed))
     $uiVoiceEditReset.Visibility=if($clip.originalName -and $name -cne $clip.originalName){'Visible'}else{'Collapsed'}
 }
@@ -209,6 +324,7 @@ function Receive-VoiceEdit($pending,$item){
         'language' {'请选择可用语言。'}
         'model' {'请选择该语言支持的 TTS 模型。'}
         'transcript' {'请按原声填写逐字稿，最多 1000 字，避免密钥或登录信息。'}
+        'style' {'请检查风格提示词和采样温度，避免填写密钥或登录信息。'}
         'sameName' {'已有同名声线，请换一个名字。'}
         'busy' {'正在处理其他任务，请稍后重试。'}
         'library' {'声线库索引异常，已停止写入。'}
@@ -245,6 +361,12 @@ function Close-FileImport([bool]$force=$false){
     Set-MemoryField $uiVoiceEditName ''
     Set-MemoryField $uiVoiceEditRefText ''
     Set-MemoryField $uiImportRefText ''
+    foreach($form in $script:voiceForms.Values){
+        foreach($fields in $form.styles.Values){
+            $fields.preset=$null
+            Set-VoiceStyleFields $fields $null
+        }
+    }
     $uiExportFields.Visibility='Collapsed'
     $uiImportChoose.Visibility='Visible'
     $uiImportChoose.Content='重新选择'
@@ -347,7 +469,9 @@ function Send-FileImport([string]$action){
     }
     try{
         $line=ConvertTo-BridgeLine $req
-        if($line.Length -gt 8192){throw 'long path'}
+        # The private pipe escapes non-ASCII text, including both sets of prompts.
+        $limit=if($pending.kind -in 'voice','voiceEdit'){32768}else{8192}
+        if($line.Length -gt $limit){throw 'long path'}
         $pending.worker.StandardInput.WriteLine($line)
         $pending.worker.StandardInput.Flush()
     }catch{Receive-FileImport @{request=$pending.request;result='file'}}
@@ -429,6 +553,7 @@ function Receive-FileImport($item){
             'wav' {'请选择 1–60 秒、8–96 kHz 的单声道或双声道 WAV，支持 PCM 或 32 位浮点。'}
             'model' {'请选择该语言支持的 TTS 模型。'}
             'transcript' {'请按原声填写逐字稿，最多 1000 字，避免密钥或登录信息。'}
+            'style' {'请检查风格提示词和采样温度，避免填写密钥或登录信息。'}
             'duplicate' {"已导入为「$($item.name)」。请返回编辑声线，直接修改它的模型。"}
             'hidden' {"「$($item.name)」已从列表移出，可在编辑声线中恢复。"}
             'name' {'请用字母、汉字或数字开头，名称不超过 40 个字。'}

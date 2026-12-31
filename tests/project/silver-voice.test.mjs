@@ -93,7 +93,8 @@ test('默认使用中文大肥鱼和日语银龙，已选声线保持独立',t=>
   const paths=readVoicePaths(root);
   for(const rel of ['VoxCPM/.venv/Scripts','VoxCPM/src/voxcpm','models/VoxCPM2'])
     mkdirSync(join(paths.ttsHome,rel),{recursive:true});
-  for(const rel of ['VoxCPM/.venv/Scripts/python.exe','VoxCPM/src/voxcpm/__init__.py','models/VoxCPM2/config.json'])
+  for(const rel of ['VoxCPM/.venv/Scripts/python.exe','VoxCPM/src/voxcpm/__init__.py','models/VoxCPM2/config.json',
+    'models/VoxCPM2/model.safetensors','models/VoxCPM2/audiovae.pth'])
     writeFileSync(join(paths.ttsHome,rel),'stub');
   const shared=referenceCatalog(paths),lib=openReferenceLibrary(root);
   const menu=lib.menu(shared),whale=menu.voices.find(v=>v.id==='whale');

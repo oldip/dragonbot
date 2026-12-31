@@ -218,5 +218,76 @@
         "sha256": "2c084fd6725c2284e8aa6da095a8d036d48fe79665595bfcd50371821b620e44"
       }
     ]
+  },
+  {
+    "repo": "alimpfard/breeze-tts-2-int4",
+    "revision": "4c7823d8a6312969ce03908b097310b9dc0e78c7",
+    "files": [
+      {
+        "file": "MODEL_LICENSE",
+        "bytes": 18857,
+        "sha256": "8b826c0957648ea1df2b870ba2627a93b502930c3ba40fa1af696cdfc2d2f0a3"
+      },
+      {
+        "file": "README.md",
+        "bytes": 3452,
+        "sha256": "9d2a8cb3f47d788c635578c50d0299cd8103a93d364924487da2f3836793b3dc"
+      },
+      {
+        "file": "audio_tokenizer/config.json",
+        "bytes": 2336,
+        "sha256": "ee65bb901c876664ab8707c487157aa1a6ee57c65969b28fb5ec9dc211e68167"
+      },
+      {
+        "file": "audio_tokenizer/configuration.json",
+        "bytes": 76,
+        "sha256": "6bc26d64eb5024b4d1dab5a52371958b429256d6c9d59787f1f5294a54e0cebd"
+      },
+      {
+        "file": "audio_tokenizer/model.safetensors",
+        "bytes": 682293092,
+        "sha256": "836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258"
+      },
+      {
+        "file": "audio_tokenizer/preprocessor_config.json",
+        "bytes": 234,
+        "sha256": "fcb3805e597e786d4067706e602f6688524640f8d3396790e2e09b5942fcbdfb"
+      },
+      {
+        "file": "config.json",
+        "bytes": 10161,
+        "sha256": "57849eb756ca1602efe89afcc5c70379dd127f8deeb9f655204d4340190ea929"
+      },
+      {
+        "file": "generation_config.json",
+        "bytes": 251,
+        "sha256": "2ef3f2c0ab8d9ad241059138a795433c5410fd9954efb9625674ecd2a9529434"
+      },
+      {
+        "file": "quant_manifest.json",
+        "bytes": 162830,
+        "sha256": "766fbc3367d00aec5fd85acc02dc083292544cd2ddf2e33b595d25b7c91843ea"
+      },
+      {
+        "file": "quantized.safetensors",
+        "bytes": 3516556794,
+        "sha256": "7df222d1813676b8895e8042bd09b6c6c7dfdd3b934d102942369f92a4c7aa1c"
+      },
+      {
+        "file": "special_tokens_map.json",
+        "bytes": 886,
+        "sha256": "194f265bb588d142a16f27d9576104eb3dab3d7ba9961541d2d6e3d5e77e6470"
+      },
+      {
+        "file": "tokenizer.json",
+        "bytes": 33386945,
+        "sha256": "d3ec9ac3eb2392389b9f5112e85d8b43316494addb587ba7b7a9d61eac23af96"
+      },
+      {
+        "file": "tokenizer_config.json",
+        "bytes": 1157960,
+        "sha256": "2c084fd6725c2284e8aa6da095a8d036d48fe79665595bfcd50371821b620e44"
+      }
+    ]
   }
 ]

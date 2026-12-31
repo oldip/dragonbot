@@ -43,13 +43,27 @@ function Set-CenterChoices($box,$items,[string]$selected){
     elseif($box.SelectedValue -cne $selected){$box.SelectedValue=$selected}
     $box.ToolTip=[string]$box.SelectedItem.Content
 }
+$script:voiceModelChoices=@{
+    zh=@('breeze-int4','breeze','voxcpm')
+    ja=@('irodori','voxcpm')
+}
 function Get-VoiceModel($clip,[string]$language){
+    if(!$script:voiceModelChoices[$language]){return ''}
     if($clip.ttsModels.$language){return [string]$clip.ttsModels.$language}
-    if($language -eq 'ja'){return 'irodori'}
-    return 'voxcpm'
+    # Untagged existing voices used VoxCPM for Mandarin. Never migrate one on rename.
+    if($clip -and (!$clip.language -or $clip.language -eq $language)){
+        if($language -eq 'ja'){return 'irodori'}
+        return 'voxcpm'
+    }
+    # Only a new voice or newly enabled language uses the first installed model.
+    $choices=$script:voiceModelChoices[$language]
+    foreach($id in $choices){
+        if($script:speechEngines.models.$id){return $id}
+    }
+    return $choices[0]
 }
 function Get-VoiceModelName([string]$model){
-    switch($model){'irodori'{'Irodori'}'voxcpm'{'VoxCPM 2'}'breeze'{'Breeze TTS 2'}default{'本机配音'}}
+    switch($model){'irodori'{'Irodori'}'voxcpm'{'VoxCPM 2'}'breeze'{'Breeze TTS 2'}'breeze-int4'{'Breeze TTS 2 INT4'}default{'本机配音'}}
 }
 function Get-SelectedModel([string]$voiceId,[string]$language){
     $clip=if($voiceId -and $script:voiceClips){$script:voiceClips[$voiceId]}
@@ -168,6 +182,7 @@ function Sync-CallCenter([bool]$busy,[bool]$preview){
         # Reflect a changed call mode even before its worker sends the menu.
         if($uiCaptionSettings.IsEnabled -eq [bool]$localAsr){Set-CaptionChoices $null}
         $uiAsrSettings.Visibility=if($localAsr){'Visible'}else{'Collapsed'}
+        $uiModelStreamingRow.Visibility=$uiAsrSettings.Visibility
         $asrId=Get-EditorValue 'asrModel'
         $uiSenseLanguageRow.Visibility=if($localAsr -and $asrId -eq 'sensevoice'){'Visible'}else{'Collapsed'}
         $asr=$script:asrChoices[$asrId]
@@ -227,7 +242,8 @@ function Sync-CallCenter([bool]$busy,[bool]$preview){
         $uiCenterTrial.Visibility=if($tts){'Visible'}else{'Collapsed'}
         $uiCenterTrialInfo.Margin=if($tts){'10,0,0,0'}else{'0,0,0,0'}
         $hasEngine=$tts -and (Test-SelectedModel $uiCenterVoice.SelectedItem.Tag $sound)
-        $engineName=if($tts){Get-VoiceModelName (Get-SelectedModel $uiCenterVoice.SelectedItem.Tag $sound)}
+        $engineId=if($tts){Get-SelectedModel $uiCenterVoice.SelectedItem.Tag $sound}
+        $engineName=if($tts){Get-VoiceModelName $engineId}
         $uiCenterTrial.IsEnabled=$script:trialStream -or $script:audition -or
             ($tts -and !$busy -and $uiCenterVoice.IsEnabled -and $uiCenterVoice.SelectedItem -and $hasEngine)
         Update-TrialLabel
@@ -248,6 +264,8 @@ function Sync-CallCenter([bool]$busy,[bool]$preview){
             '请选择已安装的本机配音，并为该语言选好声线。'
         }elseif($tts -and $uiCenterVoice.SelectedIndex -lt 0){
             '请先导入参考音并配置本机合成组件。不可用时可在接听页选原生。'
+        }elseif($tts -and !$hasEngine -and $engineId -eq 'voxcpm'){
+            '这条声线原用的 VoxCPM 2 不可用。请在「编辑声线」中改选其他模型。'
         }elseif($tts -and !$hasEngine){
             "未安装 $engineName，请在编辑声线中改选可用模型，或安装后重启。"
         }elseif($vc -and !$script:stats.rvcReady){

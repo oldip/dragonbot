@@ -20,6 +20,7 @@ function Update-ProxyNotice {
         $uiProxyNotice.Text=$prefix+'仅检测 HTTPS 连接，不发送密钥、不调用模型，也不会保存设置。'
         $uiProxyTest.ToolTip='使用当前设置检查 OpenAI API 是否可达，不发送密钥。'
     }else{
+        if($script:codexRemote){$prefix='远程 Codex 通过 SSH 连接，忽略本机代理。'}
         $uiProxyNotice.Text=$prefix+'检测会发送固定短句，消耗少量订阅额度。'
         $uiProxyTest.ToolTip='使用当前设置向 Codex 发送「请只回复 OK」'
     }
@@ -109,6 +110,7 @@ function Complete-SubscriptionProxy {
         if(!$job.task.IsCompleted){Set-ProxyStatus '操作超时，请稍后重试。' $true;return}
         $result=$job.task.Result|ConvertFrom-Json
         $route=switch($result.source){
+            'ssh' {'远程 SSH'}
             'system' {'系统代理'}
             'env' {'环境变量代理'}
             'manual' {'手动代理'}

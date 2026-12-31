@@ -107,8 +107,10 @@ test('the call page distinguishes reply, translation, synthesis and session fail
   const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
   const handlers=code.slice(code.indexOf('function handleLocal('),code.indexOf('async function pollLocal('))+
     code.slice(code.indexOf('function sessionFailure('),code.indexOf('function desktopError('));
-  let status;
-  const view={actor:null,converted:false,localAsr:false,voiceStatus:s=>{status=s;},finish:(...s)=>{status=s.join(' ');}};
+  let status,stops=0;
+  const view={actor:null,converted:false,localAsr:false,breeze:null,wholeBreeze:null,
+    stopReply(){stops++;view.breeze=view.wholeBreeze=null;},
+    voiceStatus:s=>{status=s;},finish:(...s)=>{status=s.join(' ');}};
   runInNewContext(handlers,view);
   for(const [kind,pattern] of [
     ['api-timeout',/API.*回复超时/],['api-connection',/API 连接失败.*网络代理/],
@@ -120,6 +122,15 @@ test('the call page distinguishes reply, translation, synthesis and session fail
     assert.match(status,pattern);
     assert.doesNotMatch(status,/private/);
     if(!kind.startsWith('voice'))assert.doesNotMatch(status,/配音/);
+  }
+  assert.equal(stops,0);
+  for(const active of ['breeze','wholeBreeze']){
+    view[active]={};
+    const before=stops;
+    view.handleLocal({type:'error',kind:'voice-timeout',message:'private'});
+    assert.equal(stops,before+1);
+    assert.match(status,/配音合成超时/);
+    assert.doesNotMatch(status,/private/);
   }
   for(const [reason,pattern] of [
     ['connection',/API 通话连接失败.*网络代理/],['subscription-timeout',/订阅通话连接超时.*网络代理/],

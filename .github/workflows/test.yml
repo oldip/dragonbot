@@ -1,0 +1,48 @@
+name: DragonBot tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - id: node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - name: Check source manifest
+        run: node scripts/source.mjs
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install vector memory engine
+        run: npm ci --prefix src/memory/engine --ignore-scripts --no-audit --no-fund
+      - name: Download and verify the pinned BGE model
+        env:
+          DRAGONBOT_SOURCE: official
+        run: node scripts/setup-memory.mjs
+      - name: Run full Windows test suite
+        run: |
+          $env:PYTHON = (Get-Command python.exe).Source
+          # Keep the Windows PowerShell / WPF fixtures from competing for a small runner.
+          node --test --test-concurrency=1 "tests/**/*.test.mjs"
+      - name: Check the voice import button with real mouse input
+        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
+        run: npm run test:mouse
