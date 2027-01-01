@@ -410,7 +410,7 @@ test('call origin survives editing, exporting and importing without exempting QQ
   seed.turns=[{user:'我忘记关摄像头了。',assistant:'我刚看见了。',source:'call'},
     {user:'路上冷吗？',assistant:'有点。'}];
   const s=setup(seed);
-  const pair={user:'别忘记带相机。',assistant:'我还要带三脚架。'};
+  const pair={user:'这条别记，我会带相机。',assistant:'我还要带三脚架。'};
   const edit=s.change(s.list('turns'),'save','1',pair);
   assert.equal(edit.result,'ok');
   assert.equal(s.change(edit,'save','2',{...pair,source:'call'}).result,'invalid');

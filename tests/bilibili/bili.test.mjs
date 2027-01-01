@@ -330,6 +330,18 @@ test('an owner can discuss a Bilibili link after twelve private chat turns',asyn
   assert.equal(x.z.jobs.length,1);
   assert.equal(x.z.jobs[0].mode,'watch');
 });
+test('Bilibili reminders keep video history unless the owner opts out',async()=>{
+  const x=chat();
+  await x.send('看看这个视频，特别记得结尾的书架 '+bvid);
+  assert.equal(x.z.jobs.length,1);
+  assert.equal(x.db().biliLog?.length,1);
+  assert.equal(x.db().turns.length,1);
+  await x.send('/B站 清空');
+  await x.send('看看這個視頻，特別記得結尾，但別記這條 '+bvid);
+  assert.equal(x.z.jobs.length,2);
+  assert.equal(x.db().biliLog.length,0);
+  assert.equal(x.db().turns.length,1);
+});
 test('owner link discussion supports follow-ups without persisting frames, private tracking or raw comments',async()=>{
   const x=chat();
   await x.send('看看 '+canonical+'?share_medium=DO_NOT_KEEP 太抽象了吧','stranger');

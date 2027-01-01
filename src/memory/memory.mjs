@@ -41,13 +41,27 @@ export function context(data,ms,mode,choice=dueFollowUp(data,ms)){
   return {notes:[],time:localTime(ms),mode,topic,previous:data.previous,
     ...(call?{callSummary:localTime(call.at)+' · '+call.text}:{})};
 }
-const declineStorage=/别记|不要留存|不留记录|别留记录|不要记录|不记录|不[要用必]记|别保存|不要保存|不许记|别存|不要存|忘了这|忘掉|忘记|保密/;
+const declineStorage=/别记|不要留存|不留记录|别留记录|不要记录|不记录|不[要用必]记|别保存|不要保存|不许记|别存|不要存|忘了这|忘掉|保密/;
+// Preserve the existing 忘记 guard. Match Traditional requests without
+// dropping older statements like 我忘記關燈了 when reloading the vault.
+const forgetRequest=/忘记|(?:^|[请請，。！？、,!?\s])忘記|忘記[这這那]/;
+const noNote=/(?:不准|不要|别|不用|禁止|不许).{0,12}(?:记下|记住|记到|记录|存入|保存|留档|写入记忆)/;
+const storageChars={別:'别',記:'记',錄:'录',許:'许',這:'这',準:'准',檔:'档',寫:'写',憶:'忆'};
+export function declinesStorage(text,scope='turn'){
+  // Ignore only the reminder, not a separate opt-out in the same message.
+  // Removing 特别 leaves 不要特别记录 as 不要记录. Never edit the evidence.
+  const wording=text.replace(/特[别別](?=[记記])/g,'')
+    .replace(/(?:[别別]|不要|勿|不[准準许許能可])忘(?:[记記]|掉|了)/g,'…');
+  if(scope!=='video'&&forgetRequest.test(wording))return true;
+  const check=wording.replace(/[別記錄許這準檔寫憶]/g,c=>storageChars[c]);
+  // A reminder may also contain a longer refusal such as 不要把这件事记下来.
+  return declineStorage.test(check)||((scope==='note'||wording!==text)&&noNote.test(check));
+}
 // Only self-contained hobby statements can fill an empty model result.
 // No inference from chat history, rejected corrections or partial replies.
 const hobby=/^我(?:(?:最近|这阵子|这段时间)在(?:玩|追番|追剧|追(?= *《))|(?:平时|一直)?(?:很|最|特别)?喜欢(?:玩|喝)|最?喜欢的(?:游戏|动画|番剧|电影|音乐|饮料)是) *(《[\p{L}\p{N}· -]{1,24}》|[\p{L}\p{N}· -]{2,18})$/u;
 const uncertain=/吗|么|呢|哪|怎么|为何|如果|假如|的话|比如|可能|好像|大概|要是|还是|不是|但是|不过|其实|因为|之前|今天|今晚|明天|暂时|你|他|她|别人|这个|那个|药|病|治疗|账号|电话|地址|隐私/;
 const retracted=/(?:才怪|骗你的|开玩笑的?|开个玩笑|说着玩的)[啊呀呢啦哈。！!…~～\s]*$/u;
-const noNote=/(?:不准|不要|别|不用|禁止|不许).{0,12}(?:记下|记住|记到|记录|存入|保存|留档|写入记忆)/;
 function hobbyNote(input){
   const quote=input.trim().replace(/[。！!]+$/u,'').trim();
   const match=hobby.exec(quote);
@@ -58,7 +72,7 @@ export const noteKey=s=>compact(s).normalize('NFKC').replace(/[。.!]+$/u,'')
   .replace(/^(?:用户|我)(?=(?:最近|平时|一直|很|最|特别|喜欢|不喜欢|这阵子|这段时间))/u,'');
 export function learn(data,input,result,ms,selected=[],channel='qq'){
   const source=compact(input);
-  if(channel!=='call'&&(declineStorage.test(source)||noNote.test(source)))return 0;
+  if(channel!=='call'&&declinesStorage(source,'note'))return 0;
   if(retracted.test(source)||sensitive(input))return 0;
   const remove=new Set();
   const added=[];
@@ -145,7 +159,7 @@ export function restorable(turn,channel=turn?.source){
       !turn.user||!turn.assistant||turn.user.length>6400||turn.assistant.length>9200)return false;
   if(channel==='call'){
     if(sensitive(turn.user)||sensitive(turn.assistant))return false;
-  }else if(declineStorage.test(turn.user))return false;
+  }else if(declinesStorage(turn.user))return false;
   return [turn.user,turn.assistant].every(s=>!looksSecret(s)&&
     !/data:image\/|https?:\/\/(?:multimedia\.nt\.qq\.com(?:\.cn)?|[a-z0-9.-]+\.qpic\.cn)\//i.test(s));
 }
