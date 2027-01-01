@@ -1,5 +1,7 @@
 ﻿# One small, non-activating window per companion. Settings are device-only
 # and kept outside the companion book (no API keys or chat records here).
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $root 'pet-captions.ps1'))))
+. ([scriptblock]::Create([IO.File]::ReadAllText((Join-Path $root 'pet-call.ps1'))))
 $script:pets=@{}
 $script:petPrefs=@{}
 $script:petFile=Join-Path $dir 'desktop-pets.dpapi'
@@ -18,7 +20,7 @@ function Get-PetOptions($entry){
         $name=if($entry.name -ceq 'Astra'){'银龙'}else{$entry.name -replace '[\s\p{P}]',''}
         if($name -notmatch '^[\p{L}\p{N}]{1,18}$'){$name='小伙伴'}
         $script:petPrefs[$entry.id]=@{id=$entry.id;show=$false;listen=$false;word="你好$name"
-            top=$true;portrait=$false;x=$null;y=$null;size=336}
+            top=$true;portrait=$false;x=$null;y=$null;size=336;opacity=100;captionAutoHide=$true}
     }
     return $script:petPrefs[$entry.id]
 }
@@ -35,6 +37,11 @@ function Read-PetOptions {
             $opt.show=$row.show -is [bool] -and $row.show
             $opt.portrait=$row.portrait -is [bool] -and $row.portrait
             $opt.top=$row.top -isnot [bool] -or $row.top
+            if(($row.opacity -is [int] -or $row.opacity -is [long]) -and
+               $row.opacity -ge 20 -and $row.opacity -le 100 -and $row.opacity%10 -eq 0){
+                $opt.opacity=[int]$row.opacity
+            }
+            Import-PetCaptionOptions $opt $row
             if($row.size -ge 140 -and $row.size -le 920){$opt.size=[double]$row.size}
             if($null -ne $row.x -and $null -ne $row.y -and [Math]::Abs([double]$row.x) -lt 100000 -and [Math]::Abs([double]$row.y) -lt 100000){
                 $opt.x=[double]$row.x;$opt.y=[double]$row.y
@@ -107,9 +114,56 @@ function Resize-Pet($pet,[double]$factor){
     Set-PetBounds $pet
     Request-PetSave
 }
+function Set-PetOpacity($pet,[int]$value){
+    $level=[Math]::Max(20,[Math]::Min(100,$value))
+    if($level -eq $pet.opt.opacity){return}
+    $pet.opt.opacity=$level
+    # WebView2CompositionControl shadows the WPF Opacity setter. Target the
+    # view's dependency property directly, leaving the wake badge unchanged.
+    if($pet.view){$pet.view.SetValue([Windows.UIElement]::OpacityProperty,($level/100.0))}
+    Request-PetSave
+    $s=$script:petCallWindow
+    if($s -and $s.pet -eq $pet -and !$s.closing -and ($s.loaded -or $s.mode -eq 'active')){
+        Sync-PetCallOpacity $s
+    }
+}
+function Step-PetOpacity($pet,[double]$steps){
+    # Accumulate small touchpad deltas without changing the saved zoom.
+    $total=[double]$pet.opacityRemainder+$steps
+    $ticks=[int][Math]::Truncate($total)
+    $pet.opacityRemainder=$total-$ticks
+    if($ticks){Set-PetOpacity $pet ($pet.opt.opacity+10*$ticks)}
+}
+function New-PetOpacityMenu($pet,$call){
+    $menu=[Windows.Controls.MenuItem]::new()
+    $menu.Header='形象不透明度';$menu.Padding='8,5,16,5'
+    $menu.InputGestureText='Shift + 滚轮'
+    $menu.Tag=@{pet=$pet;call=$call;action='opacity'}
+    foreach($index in 10..2){
+        $item=[Windows.Controls.MenuItem]::new()
+        $item.Tag=10*$index
+        $item.Header="$($item.Tag)%"
+        $item.IsCheckable=$true;$item.IsChecked=$item.Tag -eq $pet.opt.opacity
+        $item.Add_Click({
+            param($sender,$evt)
+            $target=$sender.Parent.Tag
+            $s=$target.call
+            if($target.pet.closing -or ($s -and ($s -ne $script:petCallWindow -or $s.closing -or $s.picker))){return}
+            $target.pet.opacityRemainder=0
+            Set-PetOpacity $target.pet $sender.Tag
+        })
+        [void]$menu.Items.Add($item)
+    }
+    $menu.Add_SubmenuOpened({
+        param($sender,$evt)
+        foreach($choice in $sender.Items){$choice.IsChecked=$choice.Tag -eq $sender.Tag.pet.opt.opacity}
+    })
+    return $menu
+}
 function Close-PetSurface($pet){
     if(!$pet -or $pet.closing){return}
     $pet.closing=$true
+    if($script:petCallWindow.pet -eq $pet){Stop-PetCallWindow}
     if($pet.opt.listen){Stop-PetListener}
     if($script:pets[$pet.id] -eq $pet){$script:pets.Remove($pet.id)}
     if($pet.win -or $pet.view -or $pet.helper){Stop-AvatarSurface $pet}
@@ -120,37 +174,88 @@ function Show-PetTab([string]$id,[string]$tab){
     if($id -cne $script:activeId){Show-CompanionPanel $id}
     if($id -ceq $script:activeId){Show-View $tab}
 }
-function New-PetMenu($pet){
+function New-PetMenu($pet,$call=$null){
     $popup=[Windows.Controls.ContextMenu]::new()
     $popup.FontFamily='Microsoft YaHei UI'
     $popup.FontSize=13
     $popup.Foreground='#34344F'
     foreach($row in @(
+        @('dial','桌宠通话'),@('-'),
         @('call','通话中心'),@('settings','桌宠设置'),@('mute','关闭语音唤醒'),@('-'),
-        @('portrait','近景显示'),@('top','保持置顶'),@('reset','恢复位置和大小'),@('-'),@('hide','收起桌宠')
+        @('portrait','近景显示'),@('opacity'),@('top','保持置顶'),@('reset','恢复默认'),@('-'),
+        @('lines','字幕行数'),@('hide','收起桌宠'),@('end','挂断桌宠通话')
     )){
+        if($call -and $row[0] -in 'dial','hide'){continue}
+        if(!$call -and $row[0] -in 'lines','end'){continue}
+        if($row[0] -eq 'opacity'){
+            [void]$popup.Items.Add((New-PetOpacityMenu $pet $call))
+            continue
+        }
+        if($row[0] -eq 'lines'){
+            [void]$popup.Items.Add((New-PetCaptionLineMenu $call $row[1]))
+            $call.autoHideItem=New-PetCaptionAutoHideItem $call
+            [void]$popup.Items.Add($call.autoHideItem)
+            [void]$popup.Items.Add([Windows.Controls.Separator]::new())
+            continue
+        }
+        if($call -and $row[0] -eq '-' -and !$popup.Items.Count){continue}
         if($row[0] -eq '-') {[void]$popup.Items.Add([Windows.Controls.Separator]::new());continue}
         $item=[Windows.Controls.MenuItem]::new()
         $item.Header=$row[1];$item.Padding='8,5,16,5'
-        $item.Tag=@{pet=$pet;action=$row[0]}
+        $item.Tag=@{pet=$pet;action=$row[0];call=$call}
+        if($row[0] -eq 'reset'){$item.ToolTip='恢复这位桌宠的位置、大小和不透明度'}
         if($row[0] -in @('top','portrait')){$item.IsCheckable=$true;$item.IsChecked=$pet.opt[$row[0]]}
-        if($row[0] -eq 'mute'){$pet.muteItem=$item;$item.Visibility='Collapsed'}
+        if($row[0] -eq 'mute' -and !$call){$pet.muteItem=$item;$item.Visibility='Collapsed'}
         $item.Add_Click({
             param($sender,$evt)
             $p=$sender.Tag.pet
+            $s=$sender.Tag.call
+            if($s -and ($s -ne $script:petCallWindow -or $s.closing -or $s.picker)){return}
             switch($sender.Tag.action){
+                'dial' {Start-PetCall $p.id $false}
                 'call' {Show-PetTab $p.id 'Live'}
                 'settings' {Show-PetTab $p.id 'Settings'}
                 'mute' {Set-PetListen $p.id $false}
-                'top' {$p.opt.top=$p.win.Topmost=[bool]$sender.IsChecked;Request-PetSave}
-                'portrait' {$p.opt.portrait=[bool]$sender.IsChecked;Resize-Pet $p 1;Send-PetMotion $p 'greet'}
-                'reset' {Set-PetBounds $p $true;Request-PetSave}
+                'top' {
+                    $p.opt.top=$p.win.Topmost=[bool]$sender.IsChecked
+                    if($s){$s.win.Topmost=$p.opt.top}
+                    Request-PetSave
+                }
+                'portrait' {
+                    $p.opt.portrait=[bool]$sender.IsChecked
+                    Resize-Pet $p 1
+                    Send-PetMotion $p 'greet'
+                    if($s){Set-PetDockHeight $s $s.dockSpace}
+                }
+                'reset' {Reset-PetAppearance $p}
                 'hide' {Set-PetVisible $p.id $false}
+                'end' {Send-PetCallCommand 'hangup'}
             }
         })
         [void]$popup.Items.Add($item)
     }
+    $popup.Add_Opened({
+        param($sender,$evt)
+        foreach($item in $sender.Items){
+            if($item.Tag.action -in 'top','portrait'){$item.IsChecked=$item.Tag.pet.opt[$item.Tag.action]}
+            if($item.Tag.action -eq 'mute'){$item.Visibility=if($item.Tag.pet.opt.listen){'Visible'}else{'Collapsed'}}
+        }
+    })
     return $popup
+}
+
+function Reset-PetAppearance($pet){
+    Set-PetBounds $pet $true
+    $pet.opacityRemainder=0
+    Set-PetOpacity $pet 100
+    $s=$script:petCallWindow
+    if($s -and $s.pet -eq $pet -and !$s.picker){
+        $s.zoomSteps=$s.opacitySteps=0
+        Set-PetCallBounds $s
+        $s.dockTop=$s.stageHeight=$null
+        if($s.mode -eq 'active'){Set-PetDockHeight $s $s.dockSpace}
+    }
+    Request-PetSave
 }
 
 function New-PetSurface($entry,$opt,$mark){
@@ -212,7 +317,12 @@ function New-PetSurface($entry,$opt,$mark){
         $w.Add_LostMouseCapture({param($sender,$evt) $sender.Tag.drag=$null})
         $w.Add_PreviewMouseWheel({
             param($sender,$evt)
-            if(!$sender.Tag.drag){Resize-Pet $sender.Tag ([Math]::Pow(1.095,$evt.Delta/120.0))}
+            if(!$sender.Tag.drag){
+                $steps=$evt.Delta/120.0
+                if([Windows.Input.Keyboard]::Modifiers -band [Windows.Input.ModifierKeys]::Shift){
+                    Step-PetOpacity $sender.Tag $steps
+                }else{Resize-Pet $sender.Tag ([Math]::Pow(1.095,$steps))}
+            }
             $evt.Handled=$true
         })
         # Set bounds after the composition target (and its DPI) exists.
@@ -220,6 +330,7 @@ function New-PetSurface($entry,$opt,$mark){
         $w.Show()
         Set-PetBounds $pet
         Start-AvatarSurface $pet $entry $surface
+        $pet.view.SetValue([Windows.UIElement]::OpacityProperty,($opt.opacity/100.0))
         $badge=$pet.badge=[Windows.Controls.Border]::new()
         $badge.Background='#ED302E4E';$badge.CornerRadius='12';$badge.Padding='10,4'
         $badge.HorizontalAlignment='Center';$badge.VerticalAlignment='Bottom'
@@ -248,6 +359,11 @@ function Disable-BrokenPet($pet,[string]$reason){
 function Set-PetVisible([string]$id,[bool]$value){
     $entry=Get-Companion $id
     if(!$entry){return}
+    if(!$value -and ($script:petCallWindow.pet.id -ceq $id -or $script:petDial.id -ceq $id)){
+        Show-PetIssue '请先挂断这位伙伴的桌宠通话，再收起桌宠。'
+        Sync-PetControls
+        return
+    }
     $opt=Get-PetOptions $entry
     if($value -and (!$entry.enabled -or $entry.avatar -eq 'off')){
         Show-PetIssue '请先启用伙伴并选择通话形象。'
@@ -275,7 +391,7 @@ function Sync-PetControls([bool]$refreshWord=$false){
     $uiPetEnabled.IsChecked=$show
     $uiPetQuick.Content=if($show){'收起桌宠'}else{'放到桌面'}
     $uiPetHint.Text=if(!$available){'请先在伙伴管理中启用伙伴并选择通话形象'}
-        elseif($show){'拖动换位置，滚轮缩放，右键切换近景或置顶'}
+        elseif($show){'右键通话，滚轮缩放，Shift + 滚轮调不透明度'}
         else{"让 $($entry.name) 待在桌面上，也可以同时显示多位伙伴"}
     $uiPetOptions.Visibility=$uiPetReset.Visibility=if($show){'Visible'}else{'Collapsed'}
     if($refreshWord -or $script:petUiId -cne $entry.id){
@@ -301,7 +417,7 @@ function Update-PetList {
         $active[$entry.id]=$true
         $p=$script:pets[$entry.id]
         $mark=[string]$entry.avatar+'/'+$revision
-        if($p -and $p.mark -ceq $mark){
+        if($p -and ($p.mark -ceq $mark -or $script:petCallWindow.pet -eq $p)){
             $p.win.Title='DragonBot · 桌宠 · '+$entry.name
             continue
         }
@@ -319,6 +435,7 @@ function Update-PetList {
 function Update-DesktopPets {
     if(!$script:petReady -or $script:quitting){return}
     $now=[datetime]::UtcNow
+    Update-PetCallWindow $now
     if($now -ge $script:petNext){
         $script:petNext=$now.AddSeconds(1)
         Update-PetList
@@ -328,6 +445,7 @@ function Update-DesktopPets {
     }
     foreach($p in @($script:pets.Values)){
         try{
+            if($script:petCallWindow.pet -eq $p){continue}
             if($p.hide){Set-PetVisible $p.id $false;continue}
             if($p.phase -ne 'ready'){
                 Update-AvatarSurface $p $now
@@ -361,7 +479,7 @@ function Initialize-DesktopPets {
     $uiPetEnabled.Add_Click({Set-PetVisible $script:activeId ([bool]$uiPetEnabled.IsChecked)})
     $uiPetReset.Add_Click({
         $p=$script:pets[$script:activeId]
-        if($p.win){Set-PetBounds $p $true;Request-PetSave}
+        if($p.win){Reset-PetAppearance $p}
     })
     $uiPetPhrase.Add_TextChanged({
         if($script:petUiId -eq $script:activeId){
@@ -380,6 +498,7 @@ function Initialize-DesktopPets {
     [void]$petMenu.MenuItems.Add('桌宠设置')
     $petMenu.Add_Popup({
         while($petMenu.MenuItems.Count){$petMenu.MenuItems[0].Dispose()}
+        if($script:petCallWindow){Add-PetCallTrayItems $petMenu $script:petCallWindow}
         foreach($entry in $script:book){
             if(!$entry.enabled){continue}
             $item=$petMenu.MenuItems.Add($entry.name.Replace('&','&&'))
@@ -400,6 +519,7 @@ function Initialize-DesktopPets {
 }
 function Stop-DesktopPets {
     $script:petReady=$false
+    Stop-PetCallWindow
     Stop-PetListener
     foreach($pet in @($script:pets.Values)){Close-PetSurface $pet}
     if($script:petSaveAt){try{Save-PetOptions}catch{}}

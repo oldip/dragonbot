@@ -10,7 +10,7 @@ import {createVoiceReplies} from '../../src/chat/voice-reply.mjs';
 
 const pcm=Buffer.alloc(11520,1).toString('base64');
 const audio={fmt:'wav',sound:'A'.repeat(110),duration:400};
-function worker(t,streaming=true,breezeEmotion=false){
+function worker(t,streaming=true,breezeEmotion=false,drainOnCancel=false){
   const sent=[],child=Object.assign(new EventEmitter(),{
     stdin:new PassThrough(),stdout:new PassThrough(),kill(){this.exitCode=0;}
   });
@@ -21,7 +21,12 @@ function worker(t,streaming=true,breezeEmotion=false){
   const spawn=t.mock.method(cp,'spawn',()=>child);
   syncBuiltinESMExports();
   let voice;
-  try{voice=openSpeech({language:'zh',breezeEmotion});}
+  try{
+    voice=openSpeech({language:'zh',breezeEmotion,drainOnCancel});
+    const {env}=spawn.mock.calls[0].arguments[2];
+    assert.equal(env.USERNAME,'DragonBot');
+    assert.ok(!env.OPENAI_API_KEY&&!env.DEEPSEEK_API_KEY&&!env.CODEX_API_KEY);
+  }
   finally{exists.mock.restore();spawn.mock.restore();syncBuiltinESMExports();}
   t.after(()=>voice.close());
   const init=sent.shift();
@@ -77,6 +82,24 @@ test('Breeze streams before completion, cancels the lease and reuses the same wo
   assert.deepEqual(sent[2],{id:2,text:'下一句',tone:'warm'});
   reply({type:'reply',id:2,...audio});
   assert.equal((await qq).sound,audio.sound);
+  assert.equal(voice.closed,false);
+});
+
+test('A shared Breeze worker stays occupied until Python acknowledges a cancelled stream',async t=>{
+  const {voice,reply,sent}=worker(t,true,false,true);
+  await voice.ready;
+  const controller=new AbortController();
+  const result=voice.stream('切到下一句','warm',controller.signal,()=>assert.fail('late PCM'));
+  let released=false;
+  result.catch(()=>{released=true;});
+  controller.abort();
+  reply({type:'pcm',id:1,index:0,pcm});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(released,false);
+  assert.deepEqual(sent.at(-1),{cancel:1});
+  reply({type:'cancelled',id:1});
+  await assert.rejects(result);
+  assert.equal(released,true);
   assert.equal(voice.closed,false);
 });
 

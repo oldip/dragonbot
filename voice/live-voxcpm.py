@@ -5,10 +5,9 @@ from pathlib import Path
 ROOT = Path(sys.argv[1]).resolve()
 PROJECT = ROOT / 'VoxCPM'
 LANGUAGE = os.environ.pop('ASTRA_TTS_LANGUAGE', 'zh')
-JAPANESE = LANGUAGE == 'ja'
-STYLE = ('自然な日本語で、やわらかく親しみのある声で話す。' if JAPANESE else
-         '自然的标准普通话，音色清冷空灵，带些柔和的气声，语速自然，吐字清晰。')
-HELLO = 'もしもし。……ふふ、待ってたよ。' if JAPANESE else '喂，听得见吗？我在呢。'
+STYLES = {'ja': '自然な日本語で、やわらかく親しみのある声で話す。',
+          'zh': '自然的标准普通话，音色清冷空灵，带些柔和的气声，语速自然，吐字清晰。'}
+GREETINGS = {'ja': 'もしもし。……ふふ、待ってたよ。', 'zh': '喂，听得见吗？我在呢。'}
 
 
 def graphs(model):
@@ -48,14 +47,17 @@ def start():
         except (ImportError, AttributeError, RuntimeError):
             pass
 
-    def synth(text, wave_only=False):
+    def synth(text, wave_only=False, language=LANGUAGE):
+        # Both languages use the same weights and reference prompt. Keep the
+        # reading rules local to this request, including the fixed greeting.
+        japanese = language == 'ja'
         if not isinstance(text, str) or not 1 <= len(text) <= 110 or re.search(r'[\x00-\x1f<>\\\[\]]|https?:', text, re.I):
             raise ValueError('text')
         # Keep the caption intact. Supply the style here and pronounce
         # the name in the target language.
-        comma = '、' if JAPANESE else '，'
+        comma = '、' if japanese else '，'
         words = re.sub(r'[（）()]', comma, text).strip(comma + ' ')
-        words = re.sub(r'(?<![a-zA-Z])Astra(?![a-zA-Z])', 'アストラ' if JAPANESE else '阿斯特拉', words, flags=re.I)
+        words = re.sub(r'(?<![a-zA-Z])Astra(?![a-zA-Z])', 'アストラ' if japanese else '阿斯特拉', words, flags=re.I)
         if not re.search(r'[\w\u3400-\u9fff]', words):
             raise ValueError('no speech')
         # Maintain a stable cross-language identity; punctuation supplies
@@ -65,7 +67,7 @@ def start():
         for seed in seeds:
             max_patches = min(144, max(28, 4 * len(words) + 18))
             audio, _, _ = lm.generate_with_prompt_cache(
-                target_text='(' + STYLE + ')' + words, prompt_cache=prompt,
+                target_text='(' + STYLES[language] + ')' + words, prompt_cache=prompt,
                 min_len=2, max_len=max_patches, inference_timesteps=8, cfg_value=2.,
                 retry_badcase=False, seed=seed)
             samples = audio.float().cpu().numpy().squeeze()
@@ -83,4 +85,4 @@ def start():
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import tts_runtime
-    tts_runtime.run_worker(start, HELLO)
+    tts_runtime.run_worker(start, GREETINGS[LANGUAGE], greetings=GREETINGS)

@@ -45,6 +45,7 @@ function fixture(t,overrides={}){
 test('An opt-in voice reply is one chat turn, one Japanese clip followed by its Chinese rendering',async t=>{
   const f=fixture(t);
   assert.equal(f.current().qqVoice,false);
+  assert.equal(f.current().qqVoiceResident,true);
   assert.equal(f.current().qqVoiceCaption,true);
   assert.equal(f.bot.configure('qqVoice',true),'ok');
   assert.deepEqual(f.sent,[]);
@@ -73,12 +74,61 @@ test('An opt-in voice reply is one chat turn, one Japanese clip followed by its 
   f.bot.disconnect();assert(f.workers[1].closed);
   const next=f.create();
   assert.equal(f.current().qqVoice,true);
+  assert.equal(f.current().qqVoiceResident,true);
+  assert.equal(f.workers.at(-1).closed,false);
   assert.equal(f.current().qqVoiceCaption,false);
   assert.equal(next.configure('qqVoice',false),'ok');
   await next.handle(incoming('d'));
   assert.deepEqual(f.sent.at(-1),['d',pair.out,1]);
   assert.equal(f.queries.at(-1).ctx.multiReply,true);
   assert.equal(f.queries.at(-1).ctx.qqVoice,undefined);
+});
+test('QQ can opt out of preloading before enabling voice, independently across companions and restarts',async t=>{
+  const a=fixture(t),b=fixture(t);
+  assert.equal(a.bot.configure('qqVoiceResident',false),'ok');
+  assert.equal(a.current().qqVoice,false);
+  await a.bot.handle(incoming('on','/语音回复 开'));
+  assert.equal(a.current().qqVoice,true);
+  assert.equal(a.current().qqVoicePhase,'idle');
+  assert.equal(b.bot.configure('qqVoice',true),'ok');
+  assert.equal(b.workers.length,1);
+  assert.equal(a.bot.configure('qqTtsJa','nagi'),'ok');
+  a.bot.localReady('paused');
+  a.bot.ready();
+  a.bot.disconnect();
+  const next=a.create();
+  assert.equal(a.current().qqVoiceResident,false);
+  assert.equal(a.current().qqVoiceReady,true);
+  assert.equal(a.workers.length,0);
+  await next.handle(incoming('reply'));
+  assert.deepEqual(a.sent.slice(-2),[['reply','voice',1],['reply',pair.out,2]]);
+  assert.equal(a.workers[0].options.voiceId,'nagi');
+  assert(a.workers[0].closed);
+  assert.equal(a.current().qqVoicePhase,'idle');
+  assert.equal(next.configure('qqVoiceResident',true),'ok');
+  assert.equal(a.workers.length,2);
+  assert(!a.workers[1].closed);
+  assert.equal(next.configure('qqVoiceResident',false),'ok');
+  assert(a.workers[1].closed);
+  assert(!b.workers[0].closed);
+  assert.equal(b.current().qqVoiceResident,true);
+});
+test('On-demand QQ only loads for approved audio and releases it before upload, even if QQ rejects it',async t=>{
+  const released=[];
+  const f=fixture(t,{bot:{ask:async(_,text)=>text==='地址呢？'?{...pair,out:'https://example.com'}:pair},
+    worker:{upload:async()=>{released.push(f.workers.at(-1).closed);throw Error('offline');}}});
+  f.bot.configure('qqVoiceResident',false);
+  f.bot.configure('qqVoice',true);
+  await f.bot.handle(incoming('a','地址呢？'));
+  await f.bot.handle(incoming('b','/语音回复 状态'));
+  assert.equal(f.workers.length,0);
+  for(const id of ['c','d']){
+    await f.bot.handle(incoming(id));
+    assert.equal(f.current().qqVoiceIssue,'upload');
+    assert.deepEqual(f.sent.at(-1),[id,pair.out,1]);
+  }
+  assert.deepEqual(released,[true,true]);
+  assert.equal(f.workers.length,2);
 });
 test('Switching a Japanese-only voice refreshes the QQ worker and leaves the Chinese preference alone',async t=>{
   const f=fixture(t,{bot:{ttsVoices:[{id:'iro'},{id:'nagi',language:'ja'},{id:'yun',language:'zh'}]}});
@@ -97,7 +147,7 @@ test('Switching a Japanese-only voice refreshes the QQ worker and leaves the Chi
 });
 test('Settings are private, boolean-only and do not collide with calls or change a disabled caption preference',async t=>{
   const f=fixture(t);
-  for(const key of ['qqVoice','qqVoiceCaption']){
+  for(const key of ['qqVoice','qqVoiceResident','qqVoiceCaption']){
     for(const v of ['on',1,{},null])assert.equal(f.bot.configure(key,v),'invalid');
   }
   await f.bot.handle(incoming('stranger','/语音回复 开','someone'));
@@ -225,6 +275,93 @@ test('A hung upload times out before sending and keeps the preloaded voice',asyn
   assert.equal(f.current().qqVoiceIssue,'upload');
   assert.deepEqual(f.sent,[['a',pair.out,1]]);
   assert(!f.workers[0].closed);
+});
+test('On-demand QQ gives a slow cold start its own deadline and still cancels promptly',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const loading=[],synth=Promise.withResolvers(),started=Promise.withResolvers();
+  let closes=0,uploads=0;
+  const pool=createVoiceReplies({
+    speech:()=>{
+      const gate=Promise.withResolvers();
+      loading.push(gate);
+      return {ready:gate.promise,close(){closes++;},
+        speak(){started.resolve();return synth.promise;}};
+    },
+    upload:async()=>{uploads++;return async()=>true;}
+  });
+  t.after(()=>pool.close());
+  pool.select('iro','ja',false);
+  const request=(ctl=new AbortController())=>pool.prepare({},'iro',{text:pair.ja},ctl.signal);
+  const slow=request();
+  t.mock.timers.tick(60000);
+  assert.equal(closes,0);
+  loading[0].resolve();
+  await started.promise;
+  t.mock.timers.tick(35000);
+  synth.resolve('audio');
+  assert.equal(typeof (await slow).send,'function');
+  assert.equal(closes,1);
+  const stuck=request();
+  t.mock.timers.tick(90000);
+  assert.equal((await stuck).issue,'speech');
+  assert.equal(closes,2);
+  const ctl=new AbortController(),cancelled=request(ctl);
+  ctl.abort();
+  assert.equal((await cancelled).issue,'');
+  loading[1].resolve();loading[2].resolve();
+  await Promise.resolve();
+  assert.equal(closes,3);
+  assert.equal(uploads,1);
+  assert.equal(pool.phase,'idle');
+});
+test('A temporary worker is retired on failure, timeout, cancellation or call interruption',async t=>{
+  for(const event of ['load','synthesis','timeout','cancel','call']){
+    let closes=0,uploads=0;
+    const waiting=Promise.withResolvers(),controller=new AbortController();
+    const pool=createVoiceReplies({prepareMs:event==='timeout'?15:45000,
+      speech:()=>({ready:event==='load'?Promise.reject(Error('load')):Promise.resolve(),
+        async speak(){if(event==='synthesis')throw Error('synthesis');return waiting.promise;},
+        close(){closes++;}}),upload:()=>{uploads++;}});
+    t.after(()=>pool.close());
+    pool.select('iro','ja',false);
+    const result=pool.prepare({},'iro',{text:pair.ja},controller.signal);
+    await Promise.resolve();
+    if(event==='cancel')controller.abort();
+    if(event==='call')pool.call(true);
+    const awake=setTimeout(()=>{},1000);
+    try{
+      assert.equal((await result).issue,['call','cancel'].includes(event)?'':'speech',event);
+    }finally{clearTimeout(awake);}
+    if(event==='call'){
+      assert.equal(pool.phase,'paused');
+      pool.call(false);
+    }
+    waiting.resolve('late clip');
+    await wait(0);
+    assert.equal(closes,1,event);
+    assert.equal(uploads,0,event);
+    assert.equal(pool.phase,event==='load'?'failed':'idle',event);
+  }
+});
+test('Changing residency during a call defers release until hangup and never warms on-demand QQ',async t=>{
+  const f=fixture(t),pool=f.voiceReplies;
+  f.bot.configure('qqVoice',true);
+  const options={language:'ja',voiceId:'iro',accelerated:true,signal:new AbortController().signal};
+  pool.call(true);
+  const lease=pool.borrow(options);
+  assert.equal(f.bot.configure('qqVoiceResident',false),'ok');
+  assert(!f.workers[0].closed);
+  assert.equal(await lease.speak('まだ話せるよ。','warm'),'clip');
+  pool.call(false);
+  await wait(0);
+  assert(f.workers[0].closed);
+  assert.equal(pool.phase,'idle');
+  pool.call(true);
+  assert.equal(pool.borrow(options),undefined);
+  pool.call(false);
+  await wait(0);
+  assert.equal(f.workers.length,1);
+  assert.equal(pool.phase,'idle');
 });
 test('Native calls keep the resident worker but a change to QQ settings still retires it',async t=>{
   const f=fixture(t);
@@ -414,6 +551,12 @@ test('a desktop audition reuses the resident greeting, never uploads it, and res
   await wait(0);
   assert.deepEqual(created.map(w=>[w.language,w.closed]),[['ja',true],['zh',true],['ja',false]]);
   assert.deepEqual(phases,['loading','ready','paused','loading','ready']);
+  audio.select('iro','ja',false);
+  assert.equal((await audio.audition('ja','iro')).sound,'ja');
+  await wait(0);
+  assert.equal(audio.phase,'idle');
+  assert.equal(created.length,4);
+  assert(created.every(worker=>worker.closed));
 });
 test('calls, QQ replies, account changes and cancellation always take priority over a local warm-up preview',async t=>{
   for(const event of ['call','message','switch','cancel','close']){
@@ -450,6 +593,24 @@ test('calls, QQ replies, account changes and cancellation always take priority o
 const bilingualMenu=[{id:'iro'},{id:'nagi',language:'ja'},{id:'yun',language:'zh'}];
 const availableIn=(language,id)=>bilingualMenu.some(v=>v.id===id&&(!v.language||language===v.language));
 const zhShort={out:'这道题你自己做，我就在旁边看着。',speak:true};
+
+test('On-demand Mandarin chooses a tone before loading any worker and respects text-only answers',async t=>{
+  const requests=[];
+  const f=fixture(t,{bot:{ttsVoices:bilingualMenu,ask:async(_,text,ctx)=>{
+    requests.push([ctx.qqVoiceTone,f.workers.length]);
+    return {...zhShort,speak:text!=='先打字',tone:'soft'};
+  }},worker:{available:(lang,id)=>availableIn(lang,id)&&{dynamicTone:id==='yun'}}});
+  f.bot.configure('qqVoiceResident',false);
+  f.bot.configure('qqVoiceLanguage','zh');
+  f.bot.configure('qqTtsZh','yun');
+  f.bot.configure('qqVoice',true);
+  await f.bot.handle(incoming('a','先打字'));
+  await f.bot.handle(incoming('b','再说一遍？'));
+  assert.deepEqual(requests,[[true,0],[true,0]]);
+  assert.deepEqual(f.spoken,[{text:zhShort.out,tone:'soft'}]);
+  assert.equal(f.workers[0].options.language,'zh');
+  assert(f.workers[0].closed);
+});
 
 test('QQ asks for tone only with the active directed Mandarin speaker, never in the caption or memory',async t=>{
   const requests=[],spoken=[];

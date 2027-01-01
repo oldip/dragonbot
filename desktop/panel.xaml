@@ -633,7 +633,7 @@
         </StackPanel>
         <StackPanel Name="QQView" Visibility="Collapsed">
           <Border Style="{StaticResource Card}" Margin="0,0,0,10">
-            <Grid MinHeight="68" Margin="16,0,20,0">
+            <Grid MinHeight="61" Margin="16,0,20,0">
               <Grid.ColumnDefinitions><ColumnDefinition Width="50"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
               <Border Width="38" Height="38" CornerRadius="12" HorizontalAlignment="Left" Background="#EFEBFF">
                 <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24"><Path Data="M6 4 H18 Q22 4 22 8 V14 Q22 18 18 18 H11 L5 22 V18 Q2 18 2 14 V8 Q2 4 6 4 Z M7 10 H17 M7 14 H12" Stroke="#705BC4" StrokeThickness="1.9" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
@@ -673,7 +673,7 @@
           </Border>
           <Border Style="{StaticResource Card}" Margin="0,0,0,10" Padding="0,4">
             <StackPanel Name="QQChatOptions">
-              <Grid MinHeight="43" Margin="19,0,20,0">
+              <Grid MinHeight="39" Margin="19,0,20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Viewbox Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Canvas Width="24" Height="24"><Path Data="M3 4 H14 Q16 4 16 6 V12 Q16 14 14 14 H8 L4 17 V14 H3 Q2 14 2 12 V6 Q2 4 3 4 Z M19.5 8.5 Q22 8.5 22 11 V17 Q22 19 20 19 V22 L16 19 H11 Q9 19 9 17.2 M6 9 H12" Stroke="#777191" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas>
@@ -684,7 +684,7 @@
                           AutomationProperties.HelpText="{Binding Text, ElementName=MultiHint}" ToolTipService.ShowOnDisabled="True" ToolTip="关闭后会尽量合成一条回复，过长的内容仍会分条。"/>
               </Grid>
               <Border Style="{StaticResource Rule}"/>
-              <Grid MinHeight="43" Margin="19,0,20,0">
+              <Grid MinHeight="39" Margin="19,0,20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Viewbox Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Canvas Width="24" Height="24"><Path Data="M20.6 14 A9 9 0 1 1 10 3 A8.5 8.5 0 0 0 20.6 14 Z M17 2 V8 M14 5 H20 M21 8 V11 M19.5 9.5 H22.5" Stroke="#777191" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas>
@@ -695,7 +695,7 @@
                           AutomationProperties.HelpText="{Binding Text, ElementName=ProactiveHint}" ToolTipService.ShowOnDisabled="True" ToolTip="关闭后清除待跟进的话题，暂停主动消息。"/>
               </Grid>
               <Border Style="{StaticResource Rule}"/>
-              <Grid MinHeight="43" Margin="19,0,20,0">
+              <Grid MinHeight="39" Margin="19,0,20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Viewbox Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Canvas Width="24" Height="24"><Path Data="M21.5 12 A9.5 9.5 0 1 1 2.5 12 A9.5 9.5 0 1 1 21.5 12 Z M2.5 12 H21.5 M12 2.5 C6.7 7 6.7 17 12 21.5 C17.3 17 17.3 7 12 2.5 Z" Stroke="#777191" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas>
@@ -706,7 +706,7 @@
                           AutomationProperties.HelpText="{Binding Text, ElementName=BrowseHint}" ToolTipService.ShowOnDisabled="True" ToolTip="需要开启主动聊天，并在「偏好设置 → 联网搜索」选择「按需」。暂停期间保留选择。"/>
               </Grid>
               <Border Style="{StaticResource Rule}"/>
-              <Grid MinHeight="43" Margin="19,0,20,0">
+              <Grid MinHeight="39" Margin="19,0,20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Viewbox Width="19" Height="19" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Canvas Width="24" Height="24"><Path Data="M3 7 Q2 7 2 10 V18 Q2 21 5 21 H19 Q22 21 22 18 V10 Q22 7 19 7 Z M6 2 L11 7 M18 2 L13 7 M8 12 V15 M16 12 V15" Stroke="#777191" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" StrokeThickness="1.8"/></Canvas>
@@ -720,7 +720,7 @@
           </Border>
           <Border Name="QQVoiceCard" Style="{StaticResource Card}">
             <StackPanel>
-              <Grid MinHeight="62" Margin="19,0,20,0">
+              <Grid MinHeight="58" Margin="19,0,20,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Viewbox Width="20" Height="20" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
                   <Canvas Width="24" Height="24">
@@ -738,7 +738,7 @@
                           AutomationProperties.HelpText="{Binding Text, ElementName=QQVoiceHint}" ToolTipService.ShowOnDisabled="True"
                           ToolTip="用本机声线回复简短的 QQ 私聊。指令、链接和长内容继续用文字。"/>
               </Grid>
-              <Grid Margin="55,1,20,14">
+              <Grid Margin="55,1,20,7">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="155"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <Border CornerRadius="9" Background="#F2F1F9" Padding="3" VerticalAlignment="Center">
                   <UniformGrid Name="QQVoiceLanguages" Rows="1" Columns="2" AutomationProperties.Name="QQ 语音语言">
@@ -762,10 +762,19 @@
                 </Button>
               </Grid>
               <Border Style="{StaticResource Rule}"/>
-              <Grid MinHeight="42" Margin="55,0,20,2">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Grid MinHeight="39" Margin="55,0,20,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="保持模型常驻" Style="{StaticResource Label}" VerticalAlignment="Center"/>
+                <TextBlock Grid.Column="1" Name="QQVoiceResidentHint" Text="回复更快，会占用内存和显存。同模型、同声线可共用" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,4,12,4"/>
+                <CheckBox Grid.Column="2" Name="QQVoiceResident" Style="{StaticResource Switch}" IsChecked="True"
+                          AutomationProperties.Name="保持模型常驻" AutomationProperties.HelpText="{Binding Text, ElementName=QQVoiceResidentHint}"
+                          ToolTipService.ShowOnDisabled="True" ToolTip="只影响当前伙伴。关闭后仍能借用其他伙伴已加载的模型。需要重新加载时，回复会慢一些。"/>
+              </Grid>
+              <Border Style="{StaticResource Rule}"/>
+              <Grid MinHeight="39" Margin="55,0,20,2">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="122"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBlock Text="附带中文" Style="{StaticResource Label}" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" Name="QQVoiceCaptionHint" Text="发语音时，同时发一条中文消息" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="16,0,10,0"/>
+                <TextBlock Grid.Column="1" Name="QQVoiceCaptionHint" Text="发语音时，同时发一条中文消息" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="0,4,12,4"/>
                 <CheckBox Grid.Column="2" Name="QQVoiceCaption" Style="{StaticResource Switch}" IsChecked="True"
                           AutomationProperties.Name="附带中文" AutomationProperties.HelpText="{Binding Text, ElementName=QQVoiceCaptionHint}"
                           ToolTipService.ShowOnDisabled="True" ToolTip="打开 QQ 语音回复后可选。关闭语音时会保留这里的选择。"/>
@@ -1335,8 +1344,8 @@
                   <TextBlock Text="桌宠" Style="{StaticResource Label}"/>
                   <TextBlock Name="PetHint" Style="{StaticResource Small}" Margin="0,4,0,0" Text="把这位伙伴的 Live2D 形象放到桌面上"/>
                 </StackPanel>
-                <Button Name="PetReset" Grid.Column="2" Style="{StaticResource Plain}" Content="恢复位置" Foreground="#6957B7"
-                        Margin="0,0,12,0" Visibility="Collapsed" ToolTip="回到主屏幕并恢复默认大小"/>
+                <Button Name="PetReset" Grid.Column="2" Style="{StaticResource Plain}" Content="恢复默认" Foreground="#6957B7"
+                        Margin="0,0,12,0" Visibility="Collapsed" ToolTip="让这位桌宠回到主屏幕，恢复默认大小和 100% 不透明度"/>
                 <CheckBox Name="PetEnabled" Grid.Column="3" Style="{StaticResource Switch}" AutomationProperties.Name="显示这位伙伴的桌宠"/>
               </Grid>
               <StackPanel Name="PetOptions" Visibility="Collapsed">

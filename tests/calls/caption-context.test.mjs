@@ -38,6 +38,25 @@ test('Luna sees the whole growing call and a constant prefix for exactly eight r
   assert.equal(requests.length,9);captions.close();
 });
 
+test('a short reaction stays separate from the caller’s topic and the caption prompt preserves ellipsis',async t=>{
+  const captions=createCaptionContext(),requests=[];
+  t.mock.method(globalThis,'fetch',async(_,init)=>{
+    requests.push(JSON.parse(init.body));
+    return Response.json({status:'completed',output:[{type:'message',content:[{text:'{"out":"好像有。"}'}]}]});
+  });
+  const user='可能有内存泄漏。',target='ありそう。';
+  const turn=captions.begin(user);
+  const line=await liveCaption('fixture',target,{captionModel:'gpt-6-luna',...captions.forTranslation(turn)});
+  assert.equal(line.out,'好像有。');
+  assert.deepEqual(transcript(requests[0]),{recent:[],current:{user,assistant:''},target});
+  const rules=requests[0].input[0].content;
+  assert.match(rules,/短句短译.*保留省略/);
+  assert.match(rules,/不复述对方的话.*不确定程度/);
+  assert.match(rules,/上下文只用于消歧/);
+  assert.doesNotMatch(rules,/内存泄漏|ありそう|若肯定就答/);
+  captions.close();
+});
+
 test('every explicit translator gets the call prefix, speech direction and its own reasoning mode',async t=>{
   const requests=[],captions=createCaptionContext();
   const recent=Array.from({length:5},(_,i)=>complete(captions,'聊到第'+i+'轮','そうだよ。'));

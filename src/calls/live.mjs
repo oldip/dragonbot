@@ -57,6 +57,8 @@ const files=new Map([
   ['/timing.js',['live-timing.js','text/javascript; charset=utf-8']],
   ['/avatar.css',['live-avatar.css','text/css; charset=utf-8']],
   ['/wide.css',['live-wide.css','text/css; charset=utf-8']],
+  ['/pet.css',['live-pet.css','text/css; charset=utf-8']],
+  ['/pet.js',['live-pet.js','text/javascript; charset=utf-8']],
   ['/captions.js',['live-captions.js','text/javascript; charset=utf-8']],
   ['/preview.js',['live-preview.js','text/javascript; charset=utf-8']],
   ['/avatar.js',['live-avatar.js','text/javascript; charset=utf-8']],
@@ -196,7 +198,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
   function status(c,phase){
     if(c!==current)return;
     c.phase=phase;
-    onStatus(phase,phase==='ready'?c.link:undefined,c.desktop?{desktop:true,video:c.video,...(c.wake?{wake:true}:{}),
+    onStatus(phase,phase==='ready'?c.link:undefined,c.desktop?{desktop:true,video:c.video,...(c.wake?{wake:true}:{}),...(c.pet?{pet:true}:{}),
       ...(c.portUnavailable?{portUnavailable:true}:{})}:c.fixed?{fixed:true,
       ...(phase==='failed'&&c.phoneIssue?{phoneIssue:c.phoneIssue}:{})}:undefined,
       phase==='ready'?c.deadline:undefined);
@@ -421,7 +423,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
         ...(c.avatar?{avatar:{decisions:!relay&&c.avatar.decisions===true,...(canReact(c.avatar)?{replyCues:true}:{}),...(c.avatar.settings?{
           kind:c.avatar.kind??'langcore',custom:c.avatar.custom===true,...(c.avatar.id==='whale'?{id:'whale'}:{}),
           settings:renderProfile(c.avatar.settings),specials:enabledSpecials(c.avatar.settings)}: {})}}:{}),
-        autoRecord:c.wake?'off':suggestedRecording(),autoCamera:settings(c).autoCamera,
+        autoRecord:c.wake||c.pet?'off':suggestedRecording(),autoCamera:settings(c).autoCamera,
         hybrid:supports(c,'ja'),chinese:supports(c,'zh'),...(supports(c,'vc')?conversionInfo(previewVoice()):{}),
         preferred:c.preferred,revision:c.warmRevision});
     }
@@ -538,7 +540,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       // A stale invitation can only lose automatic recording. Never silently
       // enable it or change audio to video after the caller saw the choice.
       const requested=recordingMode(data.autoRecord);
-      const confirmed=!c.wake&&requested!=='off'&&suggestedRecording()===requested;
+      const confirmed=!c.wake&&!c.pet&&requested!=='off'&&suggestedRecording()===requested;
       // A changed setting may cancel an automatic start, never upgrade a voice answer.
       const camera=data.autoCamera===true&&autoCamera&&(relay||/^m=video /m.test(data.sdp))&&settings(c).autoCamera;
       // If RVC failed during Live setup, the answer still carries the
@@ -560,7 +562,7 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       setTimeout(()=>{if(active(c))stop('failed');},350).unref();
     }
   }
-  async function invite({accelerated=true,video=false,preferred,desktop=false,wake=false}={}){
+  async function invite({accelerated=true,video=false,preferred,desktop=false,wake=false,pet=false}={}){
     if(preferred!==undefined&&!localLanguages.has(preferred))throw new Error('unknown mode');
     const language=localLanguages.get(preferred);
     if(current&&!expired(current)){
@@ -585,7 +587,8 @@ export function createCalls({key,subscription=false,readContext,callDefaults=()=
       lastAttempt=start;
     }
     const c=current={start,...snapshot(),warmRevision:0,desktop:desktop===true,accelerated:accelerated===true,video:video===true,
-      wake:wake===true&&desktop===true&&video===false,deadline:start+148000,abort:new AbortController(),files:new Map(),
+      wake:wake===true&&desktop===true&&video===false,pet:pet===true&&desktop===true&&video===false,
+      deadline:start+148000,abort:new AbortController(),files:new Map(),
       proof:secret(),probe:'/check/'+secret()};
     // A fixed hostname is bound to one specific loopback port. Snapshot it
     // once and never downgrade an invalid configuration to a public quick URL.

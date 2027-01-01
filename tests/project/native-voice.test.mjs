@@ -80,7 +80,7 @@ if(!$uiQQTab -or $uiQQTab.GroupName -ne $uiHomeTab.GroupName){throw 'QQ navigati
 Assert-Owner $uiQQView @('QQConnection','QQConnectionHint','Rebind','Proactive','ProactiveHint','Multi','MultiHint',
     'Browse','BrowseHint','QQVoiceCard','BiliShare','BiliShareHint')
 Assert-Owner $uiQQVoiceCard @('QQVoice','QQVoiceHint','QQVoiceImport','QQVoiceLanguages','QQVoiceJa','QQVoiceZh',
-    'QQVoicePicker','QQVoiceEmpty','QQVoiceTrial','QQVoiceCaption','QQVoiceCaptionHint')
+    'QQVoicePicker','QQVoiceEmpty','QQVoiceTrial','QQVoiceResident','QQVoiceResidentHint','QQVoiceCaption','QQVoiceCaptionHint')
 Assert-Owner $uiSettingsView @('WebAuto','WebManual','WebOff','EngineExa','EngineOpen')
 Assert-Owner $uiBiliView @('BiliEnable','BiliReply','BiliPost')
 

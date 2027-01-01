@@ -29,7 +29,7 @@ async function matches(file, expected) {
 console.log('只检查本机文件和运行环境。不会登录账号、打开摄像头或调用外部 API。');
 report('Windows x64 桌面环境', process.platform === 'win32' && process.arch === 'x64', '桌面程序依赖 Windows PowerShell 和 WPF', true);
 report('Node.js ' + process.version, Number(process.versions.node.split('.')[0]) >= 22, '请使用 Node.js 22 或更新版本', true);
-for (const name of ['@tencent-connect/qqbot-nodejs', '@tencent-connect/qqbot-connector', 'qrcode-terminal/vendor/QRCode/index.js', 'ws', 'fflate']) {
+for (const name of ['@tencent-connect/qqbot-nodejs', '@tencent-connect/qqbot-connector', 'qrcode-terminal/vendor/QRCode/index.js', 'ws', 'fflate', 'silk-wasm']) {
   let ok = false;
   try { ok = existsSync(new URL(import.meta.resolve(name))); } catch {}
   report(name, ok, '请运行 npm ci --ignore-scripts', true);
@@ -46,6 +46,7 @@ for (const name of ['desktop/shortcuts.ps1', 'desktop/panel.ps1', 'desktop/panel
                     'desktop/native-voice.ps1', 'src/calls/native-preview.mjs', 'src/calls/native-studio.mjs', 'src/calls/native-voice.mjs',
                     'scripts/update.ps1', 'scripts/update.mjs', 'scripts/update/archive.mjs', 'scripts/update/git.mjs', 'scripts/update/github.mjs',
                     'src/bridge.mjs', 'src/desktop-import.mjs', 'src/memory/import.mjs', 'src/calls/voice-import.mjs',
+                    'src/speech-host.mjs', 'src/calls/speech-ipc.mjs', 'src/calls/speech-pool.mjs',
                     'src/calls/voice-styles.mjs', 'voice/style-presets.json',
                     'src/memory/editor.mjs', 'src/memory/export.mjs', 'web/call/live.html',
                     'web/studio/preview.html', 'web/studio/preview.css', 'web/studio/preview.js',

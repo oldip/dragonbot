@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {chineseFor} from '../../src/chinese.mjs';
 
-function page(chinese){
+function page(chinese,pet){
   const element=()=>({
     children:[],dataset:{},attrs:{},textContent:'',
     append(...kids){for(const k of kids){k.parentNode=this;this.children.push(k);}},
@@ -41,6 +41,7 @@ function page(chinese){
     };
     return node;
   }};
+  if(pet)window.AstraPet=pet;
   if(chinese)runInNewContext(chinese.browser.toString(),window);
   runInNewContext(readFileSync(new URL('../../web/call/live-captions.js',import.meta.url),'utf8'),{window,document});
   const cc=window.AstraCaptions();
@@ -66,6 +67,19 @@ test('script follows the companion on both sides without breaking raw partial ma
   fish.cc.phrase('b','聽到了。');
   assert.deepEqual(fish.rows().map(r=>r[1]),['我讲广东话，OK？','听到了。']);
 });
+test('floating pet captions follow the companion script after recognition and translation corrections',()=>{
+  for(const [profile,raw,expected] of [[{id:'astra'},'头发','頭髮'],[{promptPreset:'whale'},'頭髮','头发']]){
+    let text;
+    const {cc}=page(chineseFor(profile),{caption:value=>{text=value;}});
+    cc.confirm('hi',100,false,1);
+    cc.confirm(raw,200,false,1);
+    cc.phrase('reply','髪ですね。');
+    assert.equal(text,'你　'+expected+'\nAstra　髪ですね。');
+    cc.phrase('reply',raw,true);
+    assert.equal(text,'你　'+expected+'\nAstra　'+expected);
+  }
+});
+
 test('moving captions between the bottom and sidebar preserves the sentence being read or follows live',()=>{
   const {scroll,send,latest,reflow}=page();
   for(let i=0;i<40;i++)send(i%2===0,'句'+i,i*300);

@@ -61,10 +61,10 @@ test('Messages stay ordered past the old 8-turn cap; slash commands are local',a
  await bot.handle(event('/状态','s'));
  await bot.handle(event('/清空','r'));
  assert.equal(history.length,12);assert.equal(sent.length,15);assert.equal(states.at(-1).tokens,36);
- await bot.handle(event('new','n'));assert.equal(history.length,12);
- const b=make();
- await b.bot.handle(event('hello','1'));await b.bot.handle(event('/清空','2'));await b.bot.handle(event('hi','3'));
- assert.equal(b.history.at(-1).length,0);
+ await bot.handle(event('new','n'));
+ assert.equal(history.length,13);
+ assert.equal(history.at(-1).length,0);
+ assert.equal(sent.at(-1)[1],'echo new');
 });
 test('Provider failures and send errors do not echo sensitive messages',async()=>{
  const x=make('owner',{ask:async()=>{throw Object.assign(new Error('nonpublic'),{http:401})}});

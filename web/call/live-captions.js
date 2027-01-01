@@ -8,6 +8,9 @@ window.AstraCaptions=function(){
   const shell=el('captions'),scroll=el('captionScroll'),list=el('captionText');
   const latest=el('captionLatest'),expand=el('captionExpand');
   const seen=new Set(),segments=new Map();
+  // The desktop window can grow to eight lines. Keep references so later
+  // ASR corrections and translations replace their row instead of repeating it.
+  const petRows=[];
   let following=true,tail=null,previous=null,reading=null,local=null;
   let convert;
   function setChinese(options){
@@ -77,7 +80,13 @@ window.AstraCaptions=function(){
     p.dataset.speaker=who==='你'?'user':'astra';
     p.append(label,words,time);
     previous=tail;
-    return tail={who,kind,p,words,text:'',at:0,end:-1};
+    tail={who,kind,p,words,text:'',at:0,end:-1};
+    if(window.AstraPet){
+      if(previous&&Date.now()-previous.at>=4800)petRows.length=0;
+      petRows.push(tail);
+      if(petRows.length>8)petRows.shift();
+    }
+    return tail;
   }
   function write(row,text,end){
     // A wheel/touch update may be visible before the scroll event fires.
@@ -92,6 +101,11 @@ window.AstraCaptions=function(){
     }
     if(Number.isFinite(end))row.end=Math.max(row.end,end);
     if(row===tail)row.at=Date.now();
+    if(window.AstraPet){
+      const text=petRows.map(r=>r.who+'　'+r.words.textContent.trim()).join('\n');
+      // Stay within the host's message limit without splitting a surrogate.
+      window.AstraPet.caption(text.slice(-1024).replace(/^[\uDC00-\uDFFF]/,''));
+    }
     if(following)pin();
     else if(bottom())follow(true);
     else latest.dataset.new='';
@@ -181,7 +195,8 @@ window.AstraCaptions=function(){
     return line(tail);
   }
   function resetStream(){
-    tail=previous=local=null;seen.clear();segments.clear();
+    tail=previous=local=null;seen.clear();segments.clear();petRows.length=0;
+    window.AstraPet?.caption('');
   }
   function visible(on){
     if(shell.hidden===!on)return;

@@ -3,7 +3,10 @@ const $=id=>document.getElementById(id);
 const mode=()=>document.body.dataset.mode;
 const show=(id,on)=>{$(id).hidden=!on;};
 const say=(id,text)=>{$(id).textContent=text;};
-const statusLine=text=>say('status',text);
+const statusLine=(text,brief=false)=>{
+  say('status',text);
+  if(window.AstraPet)$('status').toggleAttribute('data-brief',brief);
+};
 let displayName='Astra';
 function labelCompanion(name){
   if(typeof name!=='string'||!name.trim()||name.length>24||name==='Astra')return;
@@ -312,7 +315,7 @@ async function prepare(lang,revision,switching){
 }
 function note(){
   if(mode()!=='active')return;
-  const holder=sharing&&(!actor?.visible||videoSource==='screen')?$('viewfinder'):$('liveSwitches');
+  const holder=!window.AstraPet&&sharing&&(!actor?.visible||videoSource==='screen')?$('viewfinder'):$('liveSwitches');
   if($('topics').parentNode!==holder)holder.append($('topics'));
   const enabled=subscription||localAsr?!!relayKey:cameraSlot?.currentDirection==='sendonly';
   const screen=videoSource==='screen',camera=videoSource==='camera';
@@ -338,11 +341,13 @@ function note(){
   }else say('sharing',camTrack?.muted?'镜头已暂停':'正在分享');
   const hint=camProblem||(camBusy==='screen'?'请选择要分享的画面…':camBusy?'正在打开镜头…':!enabled?'这次只能用语音通话':sightHint);
   say('cameraNote',hint);show('cameraNote',!!hint);
+  window.AstraPet?.state(mode(),muted,videoSource,captions);
 }
 function voiceStatus(s=phaseHint){
   phaseHint=s;
   if(mode()!=='active')return;
-  statusLine(muted?(phaseHint&&phaseHint!=='在听呢'?'已静音 · '+phaseHint:'已静音'):(phaseHint||talkingStatus()));
+  const brief=!phaseHint||['在听呢','正在说话','让我看看…','让我想想…','正在合成配音…'].includes(phaseHint);
+  statusLine(muted?(phaseHint&&phaseHint!=='在听呢'?'已静音 · '+phaseHint:'已静音'):(phaseHint||talkingStatus()),brief);
 }
 async function action(data){
   const own=serial;
@@ -438,11 +443,14 @@ async function cameraStream(desired,flip,current){
   }
   return get(hd);
 }
-async function openVideo(kind,desired=lens,flip=false){
+async function openVideo(kind,{desired=lens,flip=false,manual=false}={}){
   const screen=kind==='screen';
   if(mode()!=='active'||camBusy||((subscription||localAsr)?!relayKey:cameraSlot?.currentDirection!=='sendonly'))return;
   if(screen&&(!desktop||!navigator.mediaDevices?.getDisplayMedia))return;
   if(videoSource===kind&&!flip){stopCamera();return;}
+  // A tray command may turn the lens off. Only the pet's own camera button
+  // can start it, even when pickup follows a wake word or a screen share.
+  if(window.AstraPet&&!screen&&!manual)return;
   if(document.visibilityState!=='visible')return;
   // Leaving screen share is explicit. Never reopen the camera just because
   // the browser stopped sharing. Camera-to-screen cancel preserves the camera.
@@ -452,11 +460,18 @@ async function openVideo(kind,desired=lens,flip=false){
   camBusy=kind;camProblem='';note();
   let track;
   try{
-    // Keep this call synchronous with the button click for transient activation.
-    const stream=screen?await navigator.mediaDevices.getDisplayMedia({
-      video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:subscription||localAsr?1920:1080},frameRate:{ideal:12,max:15}},
-      audio:false,systemAudio:'exclude',selfBrowserSurface:'exclude',surfaceSwitching:'include'
-    }):await cameraStream(desired,flip,current);
+    let stream;
+    if(screen){
+      // Keep the native picker in the click gesture. Restore the pet as soon
+      // as it closes, even on cancellation or while replaceTrack is pending.
+      window.AstraPet?.picker(true);
+      try{
+        stream=await navigator.mediaDevices.getDisplayMedia({
+          video:{width:{ideal:1920,max:1920},height:{ideal:1080,max:subscription||localAsr?1920:1080},frameRate:{ideal:12,max:15}},
+          audio:false,systemAudio:'exclude',selfBrowserSurface:'exclude',surfaceSwitching:'include'
+        });
+      }finally{window.AstraPet?.picker(false);}
+    }else stream=await cameraStream(desired,flip,current);
     track=stream.getVideoTracks()[0];
     for(const extra of stream.getTracks())if(extra!==track)extra.stop();
     if(!current()){retire(track);return;}
@@ -509,9 +524,9 @@ async function openVideo(kind,desired=lens,flip=false){
     if(current()){pendingVideo=null;camBusy='';note();}
   }
 }
-$('camera').onclick=()=>void openVideo('camera');
+$('camera').onclick=e=>void openVideo('camera',{manual:e.isTrusted});
 $('shareScreen').onclick=()=>void openVideo('screen');
-$('flip').onclick=()=>void openVideo('camera',lens==='user'?'environment':'user',true);
+$('flip').onclick=()=>void openVideo('camera',{desired:lens==='user'?'environment':'user',flip:true});
 // Sampled camera and screen calls share a 1 MiB JPEG budget. Preserve the
 // entire frame and reduce JPEG quality before reducing resolution further.
 async function pictureBlob(view,track,screen,live){
@@ -951,7 +966,7 @@ async function pollLocal(own){
       rx=r.seq;failures=0;failedAt=0;
     }catch(e){
       if(own!==serial||mode()!=='active')return;
-      if(e.status===403||e.status===410)return finish('通话已结束');
+      if(e.status===403||e.status===410)return endCall();
       failedAt||=Date.now();
       if(Date.now()-failedAt>25500)return finish('通话中断了');
       voiceStatus('网络有点波动，正在重连…');
@@ -1043,7 +1058,8 @@ function setMode(m,msg){
   say('endText',m==='active'?'挂断':'取消');
   recorder?.update();
   updateOutput();
-  statusLine(msg);
+  statusLine(msg,m==='active');
+  if(m!=='ended')window.AstraPet?.state(m,muted,videoSource,captions);
 }
 const newControl=()=>Array.from(crypto.getRandomValues(new Uint8Array(24)),n=>n.toString(16).padStart(2,'0')).join('');
 async function post(path,body,limit=9000,cancel){
@@ -1112,7 +1128,10 @@ function release(){
   document.body.style.removeProperty('--level');
   bars.forEach(b=>b.style.removeProperty('height'));
 }
-function finish(msg='通话已结束',hint=fallback,notify=true){
+function endCall(msg='通话已结束',notify=true){
+  finish(msg,fallback,notify,true);
+}
+function finish(msg='通话已结束',hint=fallback,notify=true,completed=false){
   if(mode()==='ended')return;
   if(notify){
     if(desktop&&!redeemed)cancelInvite();
@@ -1124,6 +1143,7 @@ function finish(msg='通话已结束',hint=fallback,notify=true){
   actor?.close();actor=null;
   say('advice',hint);setMode('ended',msg);
   if(duration){say('clockText',stamp(duration));show('clockBox',true);}
+  window.AstraPet?.state(completed?'ended':'error');
 }
 function tick(){
   const t=Date.now();
@@ -1133,7 +1153,7 @@ function tick(){
   }
   if(mode()!=='active')return;
   say('clockText',stamp(t-started));
-  if(t>=deadline)return finish('这通电话到时间啦');
+  if(t>=deadline)return endCall('这通电话到时间啦');
   if(t-beat>32000){
     try{if(!subscription&&events?.readyState==='open')events.send(JSON.stringify({type:'session.close'}));}catch{}
     return finish('连接已中断');
@@ -1150,7 +1170,7 @@ async function heartbeat(){
     if(localAsr||pc?.connectionState==='connected'){voiceStatus();note();}
   }catch(e){
     if(mode()!=='active')return;
-    if(e.status===410||e.status===403)return finish('通话已结束');
+    if(e.status===410||e.status===403)return endCall();
     statusLine('网络有点波动，正在重连…');
   }
   beatTimer=setTimeout(heartbeat,6800);
@@ -1329,7 +1349,7 @@ function activateCall(){
   micBridge?.enable(!muted);
   clearTimeout(timeout);
   started=beat=Date.now();
-  captions=hybrid;$('ccButton').setAttribute('aria-pressed',String(captions));
+  captions=hybrid||!!window.AstraPet;$('ccButton').setAttribute('aria-pressed',String(captions));
   setMode('active',talkingStatus());note();watchQuiet();
   const planned=pendingRecording;pendingRecording='off';
   if(document.visibilityState==='visible'){
@@ -1339,7 +1359,7 @@ function activateCall(){
   tick();void heartbeat();void screenOn();if(hybrid&&!converted)void pollLocal(serial);
   if(reactionFeed&&relayKey)void pollReactions(serial,reactionFeed.signal);
   // No camera access on link load, a voice-only answer, or a backgrounded page.
-  if(joinWithVideo&&document.visibilityState==='visible')void openVideo('camera','user');
+  if(joinWithVideo&&document.visibilityState==='visible')void openVideo('camera',{desired:'user'});
   joinWithVideo=false;
 }
 function onEvent({data}){
@@ -1373,7 +1393,7 @@ function onEvent({data}){
   }
   if(e.type==='session.started'&&mode()==='dialing'){
     activateCall();
-  }else if(e.type==='session.closed')finish('通话已结束',fallback,false);
+  }else if(e.type==='session.closed')endCall('通话已结束',false);
   else if(hybrid){if(e.type==='session.input_transcript.delta'){
     if(converted&&!playingId&&typeof e.delta==='string'&&/[\p{L}\p{N}]/u.test(e.delta))topics.caller();
     caller(e);
@@ -1475,7 +1495,7 @@ async function dial(fromWake=false){
       if(!subscription)try{cameraSlot=peer.addTransceiver('video',{direction:'sendonly'});}catch{cameraSlot=null;}
       const channel=events=peer.createDataChannel('oai-events');
       channel.onmessage=onEvent;
-      channel.onclose=()=>{if(own===serial)finish('通话已结束');};
+      channel.onclose=()=>{if(own===serial)endCall();};
       sdp=await ice(peer);
     }
     if(own!==serial)return;
@@ -1496,6 +1516,10 @@ async function dial(fromWake=false){
       keys=await crypto.subtle.generateKey(curve,false,['deriveKey']);
       pub=to64(await crypto.subtle.exportKey('raw',keys.publicKey));
     }
+    // On automatic wake there is no pickup screen delay. Give the local rig
+    // a chance to load before negotiating expression support for this call.
+    if(window.AstraPet&&actor?.ready)
+      await Promise.race([actor.ready,new Promise(resolve=>setTimeout(resolve,4500))]);
     if(own!==serial)return;
     statusLine('正在接通…');
     control=newControl();
@@ -1575,11 +1599,11 @@ function desktopError(e){
   return '语音启动失败，请检查默认输入设备后再试。';
 }
 $('start').onclick=()=>void dial();
-$('cancelDesktop').onclick=()=>finish('已取消');
+$('cancelDesktop').onclick=()=>endCall('已取消');
 $('play').onclick=play;
 $('hangup').onclick=()=>{
   if(!desktop)cancelInvite();
-  finish(mode()==='active'?'通话已结束':'已取消');
+  endCall(mode()==='active'?'通话已结束':'已取消');
 };
 $('mute').onclick=()=>{
   if(mode()!=='active')return;
@@ -1591,12 +1615,14 @@ $('mute').onclick=()=>{
   $('mute').setAttribute('aria-pressed',String(muted));
   say('micText',muted?'取消静音':'静音');
   voiceStatus();
+  window.AstraPet?.state(mode(),muted,videoSource,captions);
 };
 $('ccButton').onclick=()=>{
   captionChoice=true;
   captions=!captions;
   $('ccButton').setAttribute('aria-pressed',String(captions));
   subtitles.visible(captions);
+  window.AstraPet?.state(mode(),muted,videoSource,captions);
 };
 $('copyLink').onclick=async()=>{
   if(desktop||redeemed||!token)return;
@@ -1636,7 +1662,7 @@ function desktopLayout(lifetime){
   const closed=()=>{
     if(mode()==='ended')return;
     const message=started?'通话已结束':Date.now()>=expiry?'通话页已过期':'通话页已关闭';
-    finish(message,fallback,false);
+    endCall(message,false);
   };
   void post('watch',{token},lifetime+60000).then(closed,closed);
 }
@@ -1647,6 +1673,7 @@ async function init(){
   }
   try{
     const result=await post('check',{token});
+    if(window.AstraPet&&result.desktop!==true)return finish('请从桌宠重新拨打','',false);
     subscription=result.subscription===true;
     localAsr=result.localAsr===true;
     if(window.AstraTiming){
@@ -1661,7 +1688,7 @@ async function init(){
     expiry=Date.now()+result.remaining;
     topics.configure(result.topics);
     $('topics').setAttribute('aria-checked',String(topics.enabled));
-    cameraDefault=result.autoCamera===true;
+    cameraDefault=result.autoCamera===true&&!window.AstraPet;
     if(result.desktop===true)desktopLayout(result.remaining+result.duration);
     if(localAsr){
       show('chooseNative',false);
@@ -1672,7 +1699,8 @@ async function init(){
       say('backgroundHint','使用 ChatGPT 订阅，开启镜头或共享时会抽帧看图。'+$('backgroundHint').textContent);
       say('chooseNative','订阅原声');
     }
-    showRecordingChoice(result.autoRecord);
+    showRecordingChoice(window.AstraPet?'off':result.autoRecord);
+    if(window.AstraPet)say('backgroundHint','接通后可开镜头或共享屏幕 · 不录音录像');
     $('startIcon').setAttribute('href',cameraDefault?'#cam':'#phone');
     say('startLabel',desktop?(cameraDefault?'开始视频通话':'开始语音通话'):(cameraDefault?'开视频接听':'语音接听'));
     const art=post('art',{token}).then(blob=>{
@@ -1684,6 +1712,7 @@ async function init(){
       try{
         actor=window.AstraAvatar({
           decisions:result.avatar.decisions===true,reduced,appearance:result.avatar,
+          initialView:window.AstraPet?.view,
           load:signal=>post('avatar',{token},90000,signal),
           changed:()=>{if(mode()==='active')note();},
           read:()=>({active:mode()==='active',screen:sharing&&videoSource==='screen',

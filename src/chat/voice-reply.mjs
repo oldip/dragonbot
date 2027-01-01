@@ -1,4 +1,4 @@
-import {canSpeak,openSpeech} from '../calls/live-speech.mjs';
+import {speechInfo,openSpeech} from '../calls/live-speech.mjs';
 import {sensitive} from '../memory/memory.mjs';
 
 // Only an approved short reply or its paired translation can become a voice message.
@@ -21,56 +21,70 @@ export function voiceLine(reply,language='ja'){
   return {text:ja.trim(),tone:delivery??'warm'};
 }
 
-// A companion has one resident QQ speaker. Calls pause QQ synthesis, but
-// the matching local voice can keep its weights and captured CUDA graphs.
+// A companion can keep one QQ speaker warm or load it for a single reply.
+// Calls pause QQ synthesis and may borrow a matching resident speaker.
 const desktopSpeech=options=>openSpeech({...options,waveGreeting:true});
-export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpeak,
-  onPhase=()=>{},prepareMs=45000}){
-  let worker,loaded=false,lease,selected,selectedLanguage='ja',job,trial,paused=false,phase='off';
+export function createVoiceReplies({upload,speech=desktopSpeech,available=speechInfo,
+  onPhase=()=>{},prepareMs=45000,warmupMs=90000}){
+  let worker,loaded=false,keepWarm=true,lease,selected,selectedLanguage='ja',job,trial,paused=false,phase='off';
   const ready=new Map();
-  function supports(id,language='ja'){
-    if(!id||!['ja','zh'].includes(language))return false;
+  function details(id,language){
+    if(!id||!['ja','zh'].includes(language))return null;
     // The same WAV may work in both engines. openSpeech verifies it again
     // on startup, and an import refreshes previously missing references.
     const key=language+':'+id;
     if(!ready.has(key))ready.set(key,available(language,id));
     return ready.get(key);
   }
+  function supports(id,language='ja'){return !!details(id,language);}
   function publish(next){
     if(phase!==next){phase=next;onPhase(phase);}
   }
-  function release(){
-    job?.abort();
+  function dropWorker(){
     // A settings change can retire the speaker for QQ, but the live call
     // keeps its own snapshot until it releases the borrowed worker.
     if(!lease)worker?.close();
     worker=null;loaded=false;
   }
-  function resident(){
+  function release(){
+    job?.abort();
+    dropWorker();
+  }
+  function ensureWorker(){
     if(worker&&!worker.closed)return worker;
     loaded=false;
     const active=worker=speech({language:selectedLanguage,voiceId:selected,accelerated:true});
+    function failed(){
+      if(active!==worker)return;
+      worker=null;loaded=false;
+      active.close();
+      if(!paused)publish('failed');
+    }
     active.ready.then(()=>{
       if(active!==worker)return;
       loaded=true;
       if(!paused)publish('ready');
-    },()=>{
-      if(active!==worker)return;
-      active.close();worker=null;
-      if(!paused)publish('failed');
-    });
+    },failed);
+    // A shared model can disappear while this companion is idle. Let the
+    // next request reconnect instead of advertising a stale ready state.
+    active.ended?.then(failed);
     return active;
+  }
+  function startSpeech(){
+    try{
+      const active=ensureWorker();
+      publish(loaded?'ready':'loading');
+      return active;
+    }catch{worker=null;publish('failed');}
   }
   function warm(){
     if(!selected||paused||trial)return;
-    try{
-      resident();
-      publish(loaded?'ready':'loading');
-    }catch{worker=null;publish('failed');}
+    if(keepWarm)startSpeech();
+    else if(!worker)publish('idle');
   }
-  function select(id,language='ja'){
-    if(selected!==id||selectedLanguage!==language){
-      cancelAudition(false);release();selected=id;selectedLanguage=language;
+  function select(id,language='ja',resident=true){
+    if(selected!==id||selectedLanguage!==language||keepWarm!==resident){
+      cancelAudition(false);release();selected=id;selectedLanguage=language;keepWarm=resident;
     }
     if(!selected)publish('off');
     else if(paused)publish('paused');
@@ -81,7 +95,8 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
     paused=active;
     if(active){
       cancelAudition(false);
-      job?.abort();
+      if(keepWarm)job?.abort();
+      else release();
       if(selected)publish('paused');
     }else{
       lease?.close();
@@ -91,19 +106,21 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
   // Native Live needs no local worker. For a local choice, either borrow the
   // resident speaker or free the GPU before starting a different engine/RVC.
   function borrow({language,voiceId,accelerated,signal}){
-    if(!paused||!selected)return;
+    if(!paused||!selected||!keepWarm)return;
     if(lease)throw Error('speech in use');
     if(language!==selectedLanguage||voiceId!==selected||!accelerated){
       release();
       return;
     }
     signal.throwIfAborted();
-    const active=resident(),scope=new AbortController();
+    const active=ensureWorker(),scope=new AbortController();
+    active.setCalling?.(true);
     function close(){
       if(scope.signal.aborted)return;
       signal.removeEventListener('abort',close);
       lease=null;
       scope.abort();
+      active.setCalling?.(false);
       if(worker!==active)active.close();
     }
     signal.addEventListener('abort',close,{once:true});
@@ -134,7 +151,7 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
   async function audition(language,voiceId){
     if(paused||job||trial)return {result:'busy'};
     if(!['ja','zh'].includes(language)||typeof voiceId!=='string'||!available(language,voiceId))return {result:'missing'};
-    const shared=language===selectedLanguage&&selected===voiceId;
+    const shared=keepWarm&&language===selectedLanguage&&selected===voiceId;
     if(shared)warm();
     else{
       release();
@@ -153,11 +170,21 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
   async function prepare(target,voiceId,line,signal,language='ja'){
     if(signal.aborted||job||paused||!selected||selected!==voiceId||selectedLanguage!==language)return {};
     cancelAudition(false);
-    warm();
-    if(!worker)return {issue:'speech'};
-    const active=worker;
+    const active=startSpeech();
+    if(!active)return {issue:'speech'};
+    function finishSpeech(){
+      if(keepWarm||worker!==active)return;
+      dropWorker();
+      publish('idle');
+    }
     const current=job=new AbortController();
-    const cancel=AbortSignal.any([current.signal,signal,AbortSignal.timeout(prepareMs)]);
+    // An on-demand worker may load from disk on every reply. Give it the
+    // host's warm-up window, then start the normal synthesis/upload budget.
+    const onDemand=!keepWarm,timeout=new AbortController();
+    const cancel=AbortSignal.any([current.signal,signal,timeout.signal]);
+    const expire=()=>timeout.abort();
+    let timer=setTimeout(expire,onDemand?warmupMs:prepareMs);
+    timer.unref();
     let stage='speech',cancelled;
     const stopped=new Promise(resolve=>{
       cancelled=()=>resolve({issue:current.signal.aborted||signal.aborted?'':stage});
@@ -166,8 +193,15 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
     async function produce(){
       await active.ready; // A call greeting is warm-up only. Never upload it.
       cancel.throwIfAborted();
+      if(onDemand){
+        clearTimeout(timer);
+        timer=setTimeout(expire,prepareMs);
+        timer.unref();
+      }
       const clip=await active.speak(line.text,line.tone,cancel);
       cancel.throwIfAborted();
+      // The clip owns its audio. No need to hold the model during QQ upload.
+      finishSpeech();
       stage='upload';
       const send=await upload(target,clip);
       return {send};
@@ -177,8 +211,10 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
     }catch{
       return {issue:cancel.aborted?'':stage};
     }finally{
+      clearTimeout(timer);
       cancel.removeEventListener('abort',cancelled);
       job=null;
+      finishSpeech();
     }
   }
   function refresh(routes=[]){
@@ -190,6 +226,9 @@ export function createVoiceReplies({upload,speech=desktopSpeech,available=canSpe
     if(changed(selected,selectedLanguage))release();
   }
   return {supports,select,prepare,call,borrow,audition,cancelAudition,refresh,get phase(){return phase;},
-    get dynamicTone(){return worker?.dynamicTone===true&&!worker.closed;},
+    get dynamicTone(){
+      if(!keepWarm)return details(selected,selectedLanguage)?.dynamicTone===true;
+      return worker?.dynamicTone===true&&!worker.closed;
+    },
     close(){cancelAudition(false);lease?.close();select(null);}};
 }

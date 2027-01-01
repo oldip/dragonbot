@@ -206,7 +206,7 @@
     }catch(e){renderer.dispose();throw e;}
   };
 
-  window.AstraAvatar=function({load,decisions,read,changed,reduced=false,appearance={}}){
+  window.AstraAvatar=function({load,decisions,read,changed,reduced=false,appearance={},initialView}){
     const canvas=$('dragon'),button=$('appearance'),dialog=$('appearanceSheet');
     if(typeof dialog?.showModal!=='function')return null;
     const dynamic=$('dynamicFace'),react=$('reactFace'),stop=new AbortController();
@@ -295,14 +295,16 @@
         const [options,bytes]=await Promise.all([import('/avatar-options.js'),load(signal)]);
         if(disposed)return;
         settings=options.profile(appearance.settings);
+        if(initialView==='full'||initialView==='portrait')settings.view=initialView;
         const loaded=await window.AstraStage(canvas,appearance.kind,bytes,signal,reduced);
         if(disposed){loaded.dispose();return;}
         stage=loaded;ready=true;
         refresh();
       }catch{shutdown(true);}
     }
-    void mount();
+    const mounted=mount();
     return {
+      ready:mounted,
       get visible(){return visible();},
       get metered(){return visible()&&decisions&&react.checked;},
       get replyCues(){return visible()&&replyCues&&react.checked;},

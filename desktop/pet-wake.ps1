@@ -69,9 +69,9 @@ function Disable-PetListening([string]$reason=''){
     if($reason){$uiPetPhraseHint.Text=$reason;Show-PetIssue $reason}
 }
 function Test-PetCallBusy {
-    if($script:pendingDesktop -or $script:petDial -or $script:callPhase -in $script:petBusyPhases){return $true}
+    if($script:pendingDesktop -or $script:petDial -or $script:petCallWindow -or $script:callPhase -in $script:petBusyPhases){return $true}
     foreach($slot in $script:slots.Values){
-        if($slot.live.phase -in $script:petBusyPhases){return $true}
+        if($slot.pendingCall -or $slot.live.phase -in $script:petBusyPhases){return $true}
     }
     return $false
 }
@@ -122,20 +122,28 @@ function Stop-PetListener {
     Sync-PetControls
     if(!$script:quitting){Write-State $script:state}
 }
-function Start-PetCall([string]$id){
+function Start-PetCall([string]$id,[bool]$wake=$true){
     $p=$script:pets[$id]
     $slot=$script:slots[$id]
-    if(!$p.opt.listen -or !$p.opt.show -or $p.phase -ne 'ready' -or !(Get-Companion $id).enabled -or
-       !$slot.report.callAvailable -or !$slot.worker -or $slot.worker.HasExited -or (Test-PetCallBusy)){return}
-    # Release WinMM before asking the browser for the input device. Only
+    if(($wake -and !$p.opt.listen) -or !$p.opt.show -or $p.phase -ne 'ready' -or !(Get-Companion $id).enabled){return}
+    if(!$slot.report.callAvailable -or !$slot.worker -or $slot.worker.HasExited){
+        if(!$wake){Show-PetIssue '请先为这位伙伴配置通话模型，并确认她已就绪。'}
+        return
+    }
+    if(Test-PetCallBusy){
+        if(!$wake){Show-PetIssue '请先结束当前通话或邀请。'}
+        return
+    }
+    # Release WinMM before asking WebView2 for the input device. Only
     # this companion's own worker receives an audio-only launch request.
     Stop-PetListener
     $script:petAfter=[datetime]::UtcNow.AddSeconds(4)
-    $script:petDial=@{id=$id;worker=$slot.worker;until=[datetime]::UtcNow.AddSeconds(35)}
+    $script:petDial=@{id=$id;pet=$p;wake=$wake;worker=$slot.worker;until=[datetime]::UtcNow.AddSeconds(35)}
     try{
         Send-PetMotion $p 'wake'
         Set-PetIndicator $p '正在接通…'
-        $slot.worker.StandardInput.WriteLine((ConvertTo-BridgeLine @{type='call';action='desktop-wake'}))
+        $action=if($wake){'desktop-wake'}else{'desktop-pet'}
+        $slot.worker.StandardInput.WriteLine((ConvertTo-BridgeLine @{type='call';action=$action}))
         $slot.worker.StandardInput.Flush()
     }catch{
         $script:petDial=$null
@@ -148,23 +156,25 @@ function Receive-PetCall($slot,$item){
     # Consume the private URL here, never in the selected partner's replay.
     $url=[string]$item.localUrl
     if($url){$item.localUrl=$null}
-    if(!$request -or $request.id -cne $slot.id -or $request.worker -ne $slot.worker){return}
+    if(!$request -or $request.id -cne $slot.id -or $request.worker -ne $slot.worker -or
+       $request.wake -ne [bool]$item.wake -or $request.wake -eq [bool]$item.pet){return}
     if($item.phase -eq 'opening'){return}
     $p=$script:pets[$request.id]
     $script:petDial=$null
     Set-PetIndicator $p
     if($item.phase -ne 'ready'){
-        Show-PetIssue '语音唤醒未能接通，请在通话中心检查。'
+        Show-PetIssue '桌宠通话未能接通，请在通话中心检查。'
         return
     }
     try{
-        if(!$p.opt.listen -or !$p.opt.show -or !$item.desktop -or $item.video -or
-            [datetime]::UtcNow -gt $request.until -or ![DragonBot.PetMicrophone]::Unlocked() -or
+        if($request.pet -ne $p -or !$p.opt.show -or !$item.desktop -or $item.video -or
+            [datetime]::UtcNow -gt $request.until -or
+            ($request.wake -and (!$p.opt.listen -or ![DragonBot.PetMicrophone]::Unlocked())) -or
             $url -cnotmatch '\Ahttp://127\.0\.0\.1:5200/#[0-9a-f]{48}\z'){throw 'stale'}
-        Start-AstraBrowser $url
+        Start-PetCallWindow $p $slot.worker $url $request.wake
     }catch{
         try{$slot.worker.StandardInput.WriteLine((ConvertTo-BridgeLine @{type='call';action='end'}))}catch{}
-        Show-PetIssue '没有打开通话页，唤醒已取消。'
+        Show-PetIssue '桌宠通话未能打开，已取消。也可以在通话中心使用网页通话。'
     }
 }
 
@@ -173,7 +183,7 @@ function Update-PetListener([datetime]$now){
     if($request -and ($now -gt $request.until -or $script:slots[$request.id].worker -ne $request.worker)){
         Set-PetIndicator $script:pets[$request.id]
         $script:petDial=$null
-        Show-PetIssue '刚才的语音唤醒已超时。'
+        Show-PetIssue '桌宠通话准备超时，请重试。'
     }
     $entries=@(foreach($e in $script:book){
         $p=$script:pets[$e.id]

@@ -43,6 +43,18 @@ test('QQ voice notes use the local recording once even when QQ supplies a confli
   assert.doesNotMatch(JSON.stringify([f.saved,f.questions]),/multimedia|file=private|行船/);
 });
 
+test('private text and voice questions keep working past twelve in the same minute',async()=>{
+  const f=incoming(async()=>'听到第几条了？');
+  for(let i=0;i<16;i++){
+    const fields=i%2?{attachments:[],content:'继续聊吧'}:{};
+    await f.bot.handle(f.message(note,'q'+i,'owner',fields));
+  }
+  assert.equal(f.questions.length,16);
+  assert.equal(f.questions.filter(q=>q.ctx.voiceNote).length,8);
+  assert.equal(f.sent.length,16);
+  assert.ok(f.sent.every(m=>m.text==='听到了。'));
+});
+
 test('QQ text is a fallback if voice audio is absent, fails or has no local transcript',async()=>{
   let downloads=0;
   const f=incoming(async()=>{if(++downloads===1)throw Error('expired');return '  ';});

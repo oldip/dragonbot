@@ -21,7 +21,7 @@ class VoxGraphsTest(unittest.TestCase):
         self.model.tts_model.generate_with_prompt_cache.return_value = (MagicMock(), None, None)
         self.graphs = Mock()
 
-    def speak(self, *flags):
+    def speaker(self, *flags):
         runtime = Mock()
         runtime.encode.return_value = {}
         modules = {'torch': self.torch, 'numpy': Mock(), 'soundfile': Mock(),
@@ -31,8 +31,22 @@ class VoxGraphsTest(unittest.TestCase):
                 patch.object(sys, 'argv', [str(entry), str(root), *flags]), \
                 patch.object(sys, 'path', sys.path.copy()), patch.object(os, 'chdir'):
             worker = runpy.run_path(str(entry), init_globals={'tts_runtime': runtime})
-            synth = worker['start']()
-            return synth('你回来啦，今天也辛苦了。')['accelerated']
+            return worker['start']()
+
+    def speak(self, *flags):
+        return self.speaker(*flags)('你回来啦，今天也辛苦了。')['accelerated']
+
+    def test_shared_prompt_uses_the_language_of_each_request(self):
+        synth = self.speaker('--accelerated')
+        synth('Astra（在吗）', language='zh')
+        synth('Astra（元気？）', language='ja')
+        synth('Astra（晚安）')
+        lm = self.model.tts_model
+        lm.build_prompt_cache.assert_called_once()
+        lines = [c.kwargs['target_text'] for c in lm.generate_with_prompt_cache.call_args_list]
+        self.assertIn('阿斯特拉，在吗', lines[0])
+        self.assertIn('アストラ、元気？', lines[1])
+        self.assertIn('阿斯特拉，晚安', lines[2])
 
     def test_attempts_graphs_without_querying_free_memory(self):
         self.assertTrue(self.speak('--accelerated'))

@@ -323,6 +323,13 @@ function chat(base={},opts={}){
   };
   return {z,bot,send,messages,events,chats,links,db:()=>db};
 }
+test('an owner can discuss a Bilibili link after twelve private chat turns',async()=>{
+  const x=chat();
+  for(let i=0;i<12;i++)await x.send('继续聊吧');
+  await x.send('看看 '+canonical);
+  assert.equal(x.z.jobs.length,1);
+  assert.equal(x.z.jobs[0].mode,'watch');
+});
 test('owner link discussion supports follow-ups without persisting frames, private tracking or raw comments',async()=>{
   const x=chat();
   await x.send('看看 '+canonical+'?share_medium=DO_NOT_KEEP 太抽象了吧','stranger');

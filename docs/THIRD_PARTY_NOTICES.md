@@ -45,6 +45,7 @@ DragonBot 将两套形象的贴图和绑定打包，在通话中接入口型、�
 ## 软件依赖
 
 - **QQ 接入**　`@tencent-connect/qqbot-nodejs` 采用 MIT。`qrcode-terminal` 附有 Apache-2.0 许可，其中 `vendor/QRCode/` 的代码另有 MIT 声明。
+- **QQ 语音解码**　[`silk-wasm`](https://github.com/idranme/silk-wasm)（© 2024 idranme）附有 MIT 许可，见 `node_modules/silk-wasm/LICENSE`。
 - **运行环境**　Node.js、Python、WebView2、cloudflared、FFmpeg、推理库和其他依赖保留各自许可。FFmpeg 的许可取决于实际构建，安装器提供的版本附有 `bin/ffmpeg-LICENSE.txt`。
 - **版本清单**　见[主程序依赖](../package-lock.json)、[记忆引擎依赖](../src/memory/engine/package-lock.json)、[语音识别依赖](../scripts/setup/asr-lock.json)与[配音组件](../scripts/setup/tts.mjs)。完整条款以所用版本的许可、版权声明和附带通知为准。
 

@@ -184,7 +184,7 @@ $script:statNames+=@('qqState','chatModel','callAvailable','callMinutes','invite
 $script:rvcStatNames=@('rvcModel','rvcIndex','rvcIndexRate','rvcPitch','rvcReady')
 $script:statNames+=$script:rvcStatNames
 $script:statNames+=@('chatSource','callSource','auxSource','localAsr','asrModel','asrPauseMs','senseLanguage')
-$script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceCaption','qqVoiceIssue','qqVoiceSource','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
+$script:statNames+=@('qqVoice','qqVoiceReady','qqVoiceResident','qqVoiceCaption','qqVoiceIssue','qqVoiceSource','qqVoicePhase','qqVoiceLanguage','qqVoiceId','qqTtsJa','qqTtsZh')
 # Keep the usual Windows caption behavior while drawing the header into the title bar.
 function Initialize-PanelChrome {
     $script:chrome=[Windows.Shell.WindowChrome]::new()
@@ -400,6 +400,7 @@ function Set-Available {
     Update-QQControls $canEdit
     $uiBrowse.IsEnabled=$canEdit -and $script:stats.proactive -and $script:stats.webMode -eq 'auto'
     $uiQQVoice.IsEnabled=$canEdit -and ($script:stats.qqVoiceReady -or $script:stats.qqVoice)
+    $uiQQVoiceResident.IsEnabled=$canEdit
     $uiQQVoiceCaption.IsEnabled=$canEdit -and [bool]$script:stats.qqVoice
     $uiQQVoiceLanguages.IsEnabled=$canEdit -and !$script:pendingUpdate
     $uiQQVoicePicker.IsEnabled=$uiQQVoiceLanguages.IsEnabled -and ($uiQQVoicePicker.Items.Count -gt 1 -or ($uiQQVoicePicker.Items.Count -and !$uiQQVoicePicker.SelectedItem))
@@ -446,6 +447,7 @@ function Sync-Statistics {
     $script:syncPreferenceSwitches=$true
     try{
         $uiQQVoice.IsChecked=[bool]$s.qqVoice
+        $uiQQVoiceResident.IsChecked=$s.qqVoiceResident -ne $false
         $uiQQVoiceCaption.IsChecked=$s.qqVoiceCaption -ne $false
         $uiTopicIdeas.IsChecked=[object]::Equals($s.topicIdeas,$true)
         $uiCallTiming.IsChecked=[object]::Equals($s.callTiming,$true)
@@ -873,14 +875,16 @@ function Update-QQVoiceHint {
     $uiQQVoiceHint.Text=if($s.qqState -ne 'online'){'连接 QQ 后可为短消息设置语音回复。'}
         elseif($phase -eq 'paused' -and $script:audition){'正在合成试听，QQ 语音回复会优先处理。'}
         elseif($phase -eq 'paused'){'通话期间先用文字回复，挂断后自动恢复。'}
-        elseif($phase -eq 'loading'){"正在加载$($lang)声线，首次准备会稍久一点。"}
+        elseif($phase -eq 'loading'){"正在加载$($lang)声线，请稍候。"}
         elseif($phase -eq 'failed'){'本机声线加载失败，下次回复时会重试。'}
         elseif($issue -eq 'speech'){'语音合成失败，已改用文字。'}
         elseif($issue -in @('upload','rejected')){'QQ 未接收语音，已改用文字。'}
         elseif($phase -eq 'ready'){"$engine 已就绪，简短私聊用$($lang)语音回复。"}
-        elseif($s.qqVoiceReady){"用$($lang)语音回复短消息，开启后 $engine 常驻显存。"}
+        elseif($s.qqVoiceReady -and $s.qqVoiceResident -eq $false){"需要发$($lang)语音时才加载 $engine。"}
+        elseif($s.qqVoiceReady){"用$($lang)语音回复短消息，开启后会预加载 $engine。"}
         elseif(!(Test-SelectedModel $s.qqVoiceId $s.qqVoiceLanguage)){"本机尚未配置 $engine，暂用文字回复。"}
         else{"请选择或导入可用的$($lang)声线，暂用文字回复。"}
+    $uiQQVoiceResidentHint.Text=if($s.qqVoiceResident -eq $false){'按需加载，合成后释放，其他伙伴仍在用时会保留'}else{'回复更快，会占用内存和显存。同模型、同声线可共用'}
     $uiQQVoiceCaptionHint.Text=if($lang -eq '中文'){'语音后另发一条中文原文'}else{'语音后另发一条中文译文'}
     $warn=$s.qqState -eq 'online' -and ($phase -eq 'failed' -or ($phase -notin @('paused','loading') -and $issue -in @('speech','upload','rejected')))
     $uiQQVoiceHint.Foreground=if($warn){'#975814'}else{$window.FindResource('Muted')}
@@ -1206,6 +1210,10 @@ function Update-LiveView([string]$phase,$rows=$null,[bool]$desktop=$false,[bool]
 }
 function Send-LiveAction([string]$action) {
     if(!$script:worker -or $action -notin @('new','end','desktop-voice','desktop-video')){return}
+    if($action -ne 'end' -and ($script:petDial -or $script:petCallWindow)){
+        Show-Feedback '请先结束桌宠通话。' $true
+        return
+    }
     if($action -in @('desktop-voice','desktop-video')){
         if(!$script:connected -or !$script:hasReport -or $script:pendingDesktop -or $script:callPhase -in @('opening','ready','connecting','active')){return}
         $script:pendingDesktop=$action
@@ -1378,7 +1386,15 @@ function Receive-State($item) {
             $uiLiveTitle.Text='电脑通话端口暂不可用'
             $uiLiveHint.Text='请检查本机端口 5200 是否被其他程序占用，释放后再拨打。'
         }
-          if(!$script:replaying -and $desktop -and $item.phase -eq 'ready' -and !$item.wake){
+        if($desktop -and ($item.wake -or $item.pet) -and $item.phase -in $script:petBusyPhases){
+            $uiLiveBadge.Text='桌宠通话'
+            if($item.phase -eq 'opening'){$uiLiveTitle.Text='正在准备桌宠通话…'}
+            if($item.phase -eq 'ready'){
+                $uiLiveTitle.Text=if($item.wake){'桌宠正在接听…'}else{'在桌宠旁开始通话'}
+                $uiLiveHint.Text='接通后可在桌宠旁点「共享屏幕」，选择要给她看的窗口。'
+            }
+            if($item.phase -eq 'active'){$uiLiveHint.Text='在桌宠旁静音、共享屏幕或挂断。鼠标穿透时，可右键托盘图标打开「桌宠」。'}
+        }elseif(!$script:replaying -and $desktop -and $item.phase -eq 'ready' -and !$item.wake -and !$item.pet){
             Open-DesktopCall $item.localUrl ([bool]$item.video)
         }
         Write-State $script:state
@@ -1412,6 +1428,7 @@ function Receive-State($item) {
         $script:pendingUpdate=$null
         Set-Available
         if($script:pendingName -eq 'voiceChoice'){Show-Feedback '声线已保存，下次原生通话生效'}
+        elseif($script:pendingName -eq 'qqVoiceResident'){Show-Feedback 'QQ 语音模型常驻设置已保存'}
         elseif($script:pendingName -eq 'cameraMode'){Show-Feedback '镜头设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -eq 'autoRecord'){Show-Feedback '录制设置已保存，下次打开通话邀请时生效'}
         elseif($script:pendingName -in $script:rvcStatNames){Show-Feedback '变声设置已保存，下次新建通话时生效'}
@@ -1574,9 +1591,11 @@ function Initialize-BridgeDisplay {
   $script:feedbackUntil=[datetime]::MinValue
   foreach($choice in $script:preferences){$choice.IsChecked=$false}
   $uiQQVoice.IsChecked=$false
+  $uiQQVoiceResident.IsChecked=$true
   $uiQQVoiceCaption.IsChecked=$true
   $uiQQVoiceJa.IsChecked=$true
   $uiQQVoiceHint.Text='连接后可设置 QQ 语音回复'
+  $uiQQVoiceResidentHint.Text='回复更快，会占用内存和显存。同模型、同声线可共用'
   $uiQQVoiceCaptionHint.Text='语音后另发一条中文消息'
   $uiQQVoiceHint.Foreground=$window.FindResource('Muted')
   $uiBrowseHint.Text='连接后可用'
@@ -1591,7 +1610,7 @@ function Start-Bridge([bool]$fresh) {
   Initialize-BridgeDisplay
   Start-CompanionWorker (Get-Companion) $fresh $fresh
 }
-function New-BridgeProcess([string]$exe){
+function New-BridgeProcess([string]$exe,[switch]$SpeechOnly){
   $config=New-Object Diagnostics.ProcessStartInfo
   $config.FileName=$exe
   $config.Arguments='bridge.mjs'
@@ -1614,6 +1633,14 @@ function New-BridgeProcess([string]$exe){
   elseif([IO.File]::Exists((Join-Path $localRoot 'bin\ffmpeg.exe'))){$config.EnvironmentVariables['ASTRA_FFMPEG']=Join-Path $localRoot 'bin\ffmpeg.exe'}
   $config.EnvironmentVariables.Remove('NODE_OPTIONS')
   $config.EnvironmentVariables.Remove('NODE_DEBUG')
+  if($SpeechOnly){
+      $config.Arguments='speech-host.mjs'
+      foreach($name in @($config.EnvironmentVariables.Keys)){
+          if($name -notmatch '^(localappdata|appdata|userprofile|windir|systemroot|systemdrive|homedrive|homepath|temp|tmp|comspec|processor_architecture|number_of_processors|pathext|path|programdata|programfiles(\(x86\))?|commonprogramfiles(\(x86\))?|public|os|lang|cuda_path|cuda_visible_devices|astra_qq_local|astra_ffmpeg)$'){
+              $config.EnvironmentVariables.Remove($name)
+          }
+      }
+  }
   $proc=[Diagnostics.Process]::Start($config)
   $proc.BeginErrorReadLine()
   return $proc
@@ -1791,6 +1818,7 @@ function Set-PreferenceSwitch($sender){
     if($script:syncPreferenceSwitches -or !$script:hasReport -or !$sender.IsEnabled){return}
     $name=switch($sender.Name){
         'QQVoice' {'qqVoice'}
+        'QQVoiceResident' {'qqVoiceResident'}
         'QQVoiceCaption' {'qqVoiceCaption'}
         'TopicIdeas' {'topicIdeas'}
         'CallTiming' {'callTiming'}
@@ -1800,7 +1828,7 @@ function Set-PreferenceSwitch($sender){
     }
     Send-Preference $name ([bool]$sender.IsChecked)
 }
-foreach($field in @($uiQQVoice,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming,$uiModelStreaming,$uiAudioStreaming)){
+foreach($field in @($uiQQVoice,$uiQQVoiceResident,$uiQQVoiceCaption,$uiTopicIdeas,$uiCallTiming,$uiModelStreaming,$uiAudioStreaming)){
     $field.Add_Checked({param($sender,$e) Set-PreferenceSwitch $sender})
     $field.Add_Unchecked({param($sender,$e) Set-PreferenceSwitch $sender})
 }
@@ -1908,6 +1936,7 @@ try {
   $tray.Visible=$false
   Stop-Bridge
   foreach($id in @($script:slots.Keys)){Stop-CompanionWorker $id}
+  Stop-SpeechHost
   Stop-CompanionLookup
   Stop-CenterPreview
   Wait-AvatarReleases

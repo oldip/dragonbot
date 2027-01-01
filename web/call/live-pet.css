@@ -1,0 +1,99 @@
+/* The same call controls in a transparent, topmost desktop window. */
+body[data-pet]{min-height:100dvh;background:transparent;overflow:hidden;user-select:none}
+body[data-pet] .night,body[data-pet] #timingSave{display:none}
+#petCall{
+  display:flex;flex-direction:column;align-items:center;
+  position:fixed;inset:0;padding:0 5px 6px;text-align:center;
+  --mint:#99f0d8;--pet-ink:#1d1d37;
+}
+#petStage{position:relative;flex:1 1 0;width:100%;min-height:0;display:grid;place-items:center;cursor:move;touch-action:none}
+#petStage .dragonStage{width:100%;height:100%}
+#petStage .halo,#petStage .ring,#petStage .orbit,#petStage .glint,#petStage .portrait:before{display:none}
+body:not([data-avatar]) #petStage .portrait{display:block;width:min(29vw,90px);max-height:100%;box-shadow:0 2px 10px #10142a45}
+#petDock{
+  width:min(100%,320px);border:1px solid #c5c4ff42;border-radius:21px;
+  padding:6px 11px 10px;color:#f6f5ff;font-size:13px;
+  background:linear-gradient(125deg,#292946f5,#17182df5);
+  box-shadow:0 3px 7px #11122b33;max-height:calc(100% - 8px);overflow:auto;
+}
+#petBar{display:flex;align-items:center;gap:4px;padding-bottom:3px}
+#petBar button{display:flex;align-items:center;justify-content:center;height:28px;border-radius:16px}
+#petBar button:enabled:hover,#petCall .round:hover span{background-color:#e6e2ff32}
+#petBar svg{width:18px;height:18px}
+#petBar #petDrag{cursor:move;flex:1;min-width:0;gap:4px;justify-content:flex-start;touch-action:none}
+#petDrag svg{width:14px;stroke-width:2.2;color:#b3afd5}
+#petDrag .callName{display:block;max-width:100%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;font-weight:600}
+#petBar #clockBox{font-size:12px;background:none;border:0;padding:0 6px;letter-spacing:0}
+#petBar #clockBox svg,#petBar #timingBadge{display:none}
+#petBar #clockBox:enabled{color:#dad5ff;background:#9086d52b}
+#petExit,#petLock,#petCollapse{width:28px;color:#d9d7f0}
+body:not([data-mode=active]) #petBar :is(#petLock,#petCollapse),body[data-mode=active] #petBar #petExit{display:none}
+#petCall #status,#petCall #cameraNote,#petCall #liveNote,#petCall #advice{
+  letter-spacing:0;padding:0;margin:2px 0 4px;min-height:0;color:#d8d8f3;font-size:12px;line-height:1.5;
+}
+#petCall #play{width:100%;margin:3px 0 5px}
+#petCall #before{padding-bottom:0}
+#petCall #desktopHeading,#petCall #timingPreference,#petCall #recordPreference,#petCall #cancelDesktop,
+#petCall #timingReport{display:none}
+#petCall #modeChoices{padding:3px}
+#petCall #modeChoices button{font-size:13px;min-height:30px;letter-spacing:0}
+#petCall #rememberPreference,#petCall #vcOutput{
+  min-height:30px;margin:5px 0;padding:0 3px;border:none;text-align:left;
+}
+#petCall .setting{gap:7px;font-size:13px;line-height:1.4}
+#petCall .setting svg{width:16px}
+#petCall #rememberHint{font-size:11px;text-wrap:initial}
+#petCall #backgroundHint{margin:4px auto 0;line-height:1.4;font-size:11px}
+#petCall #start{min-height:38px;font-size:14px;gap:7px;margin-top:9px}
+#petCall #start svg{width:17px;height:17px}
+/* Preview only the camera, never the screen that may contain this window.
+   Folding the dock does not change the video track used by the call. */
+#petCall:not([data-open]) #viewfinder,#petCall #viewfinder[data-source=screen]{display:none}
+#petCall #viewfinder[data-source=camera]{
+  position:relative;inset:auto;z-index:auto;width:144px;height:81px;aspect-ratio:auto;
+  margin:3px auto 7px;border-radius:11px;box-shadow:none;
+}
+#petCall #viewfinder #sharing{top:4px;left:4px;padding:3px;font-size:0;gap:0}
+#petCall #liveSwitches{margin:0 0 4px;gap:4px;flex-wrap:wrap}
+#petCall #liveSwitches:empty{display:none}
+#petCall #liveSwitches #vcOutput,#petCall #liveSwitches #topics{
+  height:27px;min-height:0;padding:0 6px;gap:6px;margin:0;background:none;border:0;font-size:12px;
+}
+#petCall #liveSwitches #topics svg,#petCall #liveSwitches #vcOutput svg{display:none}
+#petCall .toggle,#petCall #liveSwitches #topics i{width:30px;height:18px;margin:0;padding:2px}
+#petCall .toggle:after,#petCall #liveSwitches #topics i:before{width:14px;height:14px;top:2px;left:2px}
+#petCall input:checked+.toggle:after,#petCall #liveSwitches #topics[aria-checked=true] i:before{transform:translateX(12px)}
+body[data-device=desktop] #petCall #during .row{display:flex;justify-content:space-around;gap:4px}
+#petCall #during .row .round{min-width:0;padding:0;flex:1}
+#petCall #during .row .round span{
+  width:35px;height:35px;border-color:transparent;margin:auto;backdrop-filter:none;
+}
+#petCall #during .row .round svg{width:18px;height:18px}
+#petCall #during .row .round b{margin-top:3px;font-size:11px;white-space:nowrap}
+#petCall #hangup{order:1}
+#petCall #mute[aria-pressed=false] span,#petCall :is(#camera,#shareScreen)[aria-pressed=true] span{background:var(--mint);color:var(--pet-ink)}
+#petCall #mute[aria-pressed=true] span{background:#ffd0d4;color:#6a152a}
+#petCall #ccButton[aria-pressed=true] span{background:#d7cfff;color:var(--pet-ink)}
+#petCall #during #liveNote{margin:4px 0 0;color:#ffd9b6}
+body[data-mode=dialing] #petCall #during :is(#mute,#camera,#ccButton,#liveSwitches){display:none}
+/* Grow the host below the avatar. Never float the controls over its face. */
+body[data-mode=active] #petCall{padding-bottom:8px}
+body[data-mode=active] #petStage{flex:0 0 var(--stage-height,calc(100% - 36px));width:min(100%,var(--stage-width,100%))}
+body[data-mode=active] #petDock{flex:none;min-height:36px;width:min(100%,290px);padding:7px 11px;max-height:min(320px,calc(100% - 64px))}
+body[data-picking] #petCall{visibility:hidden}
+body[data-picking]{background:#16172bca;border-radius:20px}
+body[data-mode=active] #petCall #status{margin-top:0;overflow-wrap:anywhere}
+#petPill{display:none}
+body[data-mode=active] #petCall:not([data-open]) #petDock{
+  width:fit-content;max-width:calc(100% - 10px);padding:0 4px;border-radius:18px;
+}
+body[data-mode=active] #petCall:not([data-open]) :is(#petBar,#liveSwitches,#during .row,#status[data-brief]){display:none}
+body[data-mode=active] #petCall:not([data-open]) #petPill{
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  margin:auto;padding:0 8px;height:32px;font-size:12px;color:#fff;white-space:nowrap;
+}
+#petPill svg{height:15px;width:15px}
+#petPill svg:first-child,#petShare{color:var(--mint)}
+#petPill[data-muted] svg:first-child{color:#ffacb2}
+#petPill svg:last-child{color:#c1bce0}
+#petShare{display:flex;align-items:center;gap:5px;padding-left:8px;border-left:1px solid #ffffff42}

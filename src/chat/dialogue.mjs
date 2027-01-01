@@ -39,16 +39,16 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     prefs.captionModel=resolveCaption(prefs.captionModel);
     return prefs;
   }
-  let session=[],lastLinks=[],calls=0,tokens=0,handled=0,pending=0,queue=Promise.resolve(),lastWarning=0;
+  let session=[],lastLinks=[],calls=0,tokens=0,handled=0,pending=0,queue=Promise.resolve();
   let lastHits=0,data,storage,fault=false,online=false,busy=false,serial=0,outbound,listening;
   let bubbles=0,searches=0,exaCalls=0,webCalls=0,typing=null,generation=0;
-  const seen=new Set(),recent=[];
+  const seen=new Set();
   const pin=owner?'':String(randomInt(10000000,100000000));
   const memory=createContext({count,summarize,policy:contextPolicy,now});
   const editor=createMemoryEditor(contextPolicy);
   // Calls and the editor belong to the local profile. QQ is a separate
   // transport: a gateway reconnect must not invalidate an active call.
-  let privacyVersion=0,callQuestion=null,inviteDelivery;
+  let privacyVersion=0,callQuestion=null,inviteDelivery,cancelledThrough=0;
   const shortcutCopies=new WeakMap();
   let reviews=Promise.resolve(),reviewScope=new AbortController();
   let running=false,qqState,profileGeneration=0;
@@ -65,7 +65,7 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     // Do not speak with another voice if a pinned WAV is no longer installed.
     const qqVoiceId=choice==='@call'?callOptions(data,ttsVoices)[key]:
       acceptsCallOption(key,choice,ttsVoices)?choice:'';
-    return {qqTtsJa,qqTtsZh,qqVoiceLanguage,qqVoiceId};
+    return {qqTtsJa,qqTtsZh,qqVoiceLanguage,qqVoiceId,qqVoiceResident:data?.qqVoiceResident!==false};
   }
   const voiceReady=({qqVoiceId,qqVoiceLanguage}=qqVoices())=>
     !!qqVoiceId&&!!voiceReplies?.supports(qqVoiceId,qqVoiceLanguage);
@@ -73,7 +73,8 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
   const withCaption=()=>data?.qqVoiceCaption!==false;
   function syncSpeaker(){
     const prefs=qqVoices();
-    voiceReplies?.select(canChat()&&qqVoiceOn()&&voiceReady(prefs)?prefs.qqVoiceId:null,prefs.qqVoiceLanguage);
+    voiceReplies?.select(canChat()&&qqVoiceOn()&&voiceReady(prefs)?prefs.qqVoiceId:null,
+      prefs.qqVoiceLanguage,prefs.qqVoiceResident);
   }
   function refreshVoices(removed,routes=[]){
     voiceReplies?.refresh?.(routes);
@@ -397,21 +398,15 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
   // Local launches never send a QQ invitation.
   async function localCall(action){
     if(action==='end'){stopCall();return;}
-    const wake=action==='desktop-wake';
-    const desktop=wake||action==='desktop-voice'||action==='desktop-video';
+    const wake=action==='desktop-wake',pet=action==='desktop-pet';
+    const desktop=wake||pet||action==='desktop-voice'||action==='desktop-video';
     if((!desktop&&action!=='new')||!canCall()||!voice||voice.busy)return false;
     try{
-      await voice.invite(desktop?{desktop:true,video:action==='desktop-video',...(wake?{wake:true}:{})}:undefined);
+      await voice.invite(desktop?{desktop:true,video:action==='desktop-video',...(wake?{wake:true}:{}),...(pet?{pet:true}:{})}:undefined);
       return true;
     }catch{return false;}
   }
   async function writeInvite(video,signal){
-    // A flurry of /通话 requests may resend the existing link. Respect the
-    // model budget even though preparing a link itself is a local action.
-    const at=now();
-    while(recent.length&&at-recent[0]>60000)recent.shift();
-    if(recent.length>=12)return;
-    recent.push(at);
     calls++;
     const result=await composeInvite({video,signal});
     tokens+=result?.tokens||0;
@@ -503,17 +498,23 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     tested=true;
     return sendInvite(null,generation,{accelerated,video});
   }
+  function callControlText(action){
+    callQuestion=null;
+    if(action==='status')return statusText();
+    return stopCall()?'挂啦。想聊天随时叫我。':'目前没有电话或邀请。';
+  }
   async function handleCall(msg,action,version,connection,{confirm=false,question,copy}={}){
     if(!voice||!canChat()||connection!==generation)return;
+    if(version<=cancelledThrough&&action!=='end'&&action!=='status')return;
     if(version!==serial&&action!=='end'&&!String(msg.content??'').trim().startsWith('/'))return;
     if(!save())return;
-    if(action==='end'){
-      await reply(msg,stopCall()?'挂啦。想聊天随时叫我。':'目前没有电话或邀请。',{version,connection});
-    }else if(action==='status'||(voice.busy&&(voice.desktop||voice.phase!=='ready'||confirm))){
+    if(action==='end'||action==='status'){
+      await reply(msg,callControlText(action),{version,connection});
+    }else if(voice.busy&&(voice.desktop||voice.phase!=='ready'||confirm)){
       await reply(msg,statusText(),{version,connection});
     }else if(confirm){
       const sent=await reply(msg,invitationQuestion(question,action==='video'),{version,connection});
-      if(sent&&version===serial&&generation===connection)
+      if(sent&&version>cancelledThrough&&version===serial&&generation===connection)
         callQuestion={action,copy,until:now()+120000};
     }else{
       const preferred=action.startsWith('live-zh-')?'live-zh':action.startsWith('zh-')?'hybrid-zh':undefined;
@@ -603,7 +604,7 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     if(pending||busy)return 'busy';
     const next={...data};
     const toggle=value===true?'开':value===false?'关':null;
-    if(['qqVoice','qqVoiceCaption','qqVoiceLanguage','qqTtsJa','qqTtsZh'].includes(name)){
+    if(['qqVoice','qqVoiceResident','qqVoiceCaption','qqVoiceLanguage','qqTtsJa','qqTtsZh'].includes(name)){
       const result=updateVoice(name,value);
       if(result==='ok')state('preferences');
       return result;
@@ -857,10 +858,6 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     if(intent.keyword&&searchEngine(data)!=='exa'){
       await say('自选关键词需要 Exa。现在可以直接发 BV 号，或者用 /B站 动漫 这样的分区。');return state('online');
     }
-    const at=now();
-    while(recent.length&&at-recent[0]>60000)recent.shift();
-    if(recent.length>=12){await say('让我先喘一口气，过一分钟再刷吧。');return state('online');}
-    recent.push(at);
     lastLinks=[];publishSources([]);state('biliReading');
     const cursor=data.biliCursor??0;
     const watch=intent.kind==='watch';
@@ -906,6 +903,10 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     const key=shareKey({verified:true,links,passages:[{text:r.out}]},data,session);
     if(!key)return null;
     return {text:r.out+'\n'+r.link.url,key,links,bili:r};
+  }
+  function quotedMessage(msg){
+    // QQ puts the quoted message in msgElements on type 103.
+    return msg.msgType===103||msg.refMsgIdx||msg.messageReference||msg.message_reference;
   }
   async function receive(msg,id,version,connection){
     if(outbound)await outbound;
@@ -995,8 +996,7 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
       return state('online');
     }
     // Only the next verified owner message may accept a recent question.
-    // QQ puts the quoted message in msgElements on type 103.
-    const quoted=msg.msgType===103||msg.refMsgIdx||msg.messageReference||msg.message_reference;
+    const quoted=quotedMessage(msg);
     if(!voice&&!note&&!images.length&&!quoted&&voiceCommand(text)){
       await reply(msg,'在电脑的「伙伴管理 → 模型与密钥」选订阅通话，或填入 OpenAI 通话密钥就能打电话。',{version,connection});
       state('online');return;
@@ -1049,12 +1049,6 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
       return;
     }
     const ms=now();
-    while(recent.length&&ms-recent[0]>60000)recent.shift();
-    if(recent.length>=12){
-      if(ms-lastWarning>60000){lastWarning=ms;await reply(msg,'一分钟内已经收到 12 条提问，稍等一下再试。');}
-      return state('online');
-    }
-    recent.push(ms);
     lastLinks=[];
     const choice=images.length||web.direct||sensitive(text)?null:dueFollowUp(data,ms);
     const ctx=context(data,ms,'chat',choice);
@@ -1183,20 +1177,35 @@ export function createDialogue({owner,setOwner,send,bili,chinese,voiceFactory,al
     delay(data,now());save();
     if(connection===generation)state('answered');
   }
+  function priorityControl(msg){
+    if((!pending&&!busy)||!voice||!canChat()||msg.attachments?.length||quotedMessage(msg))return;
+    const text=String(msg.content??'').trim();
+    if(!/^[／/]/.test(text))return;
+    const action=voiceCommand(text);
+    if(action==='end'||action==='status')return action;
+  }
   function handle(msg){
     if(qqState&&!online)return Promise.resolve();
     const id=msg?.author?.id??msg?.senderId,target=msg?.replyTarget;
     if(!id||msg.kind!=='c2c'||msg.author?.isBot||!msg.messageId||target?.scope!=='c2c'||
        target.targetId!==id||target.msgId!==msg.messageId||(owner&&owner!==id)||
-       seen.has(msg.messageId)||pending>=8)return Promise.resolve();
-    const version=++serial,connection=generation;
-    typing?.abort();
+       seen.has(msg.messageId))return Promise.resolve();
+    const control=priorityControl(msg);
+    if(!control&&pending>=8)return Promise.resolve();
+    const connection=generation;
     seen.add(msg.messageId);
     if(seen.size>500)seen.delete(seen.values().next().value);
+    const sendError=()=>{if(connection===generation)state('sendError');};
+    // Keep the chat queue and its in-flight transcription intact. A hangup
+    // also cancels older dial requests that have not reached handleCall yet.
+    if(control){
+      if(control==='end')cancelledThrough=serial;
+      return reply(msg,callControlText(control),{connection}).catch(sendError);
+    }
+    const version=++serial;
+    typing?.abort();
     pending++;
-    queue=queue.then(()=>receive(msg,id,version,connection)).catch(()=>{
-      if(connection===generation)state('sendError');
-    }).finally(()=>pending--);
+    queue=queue.then(()=>receive(msg,id,version,connection)).catch(sendError).finally(()=>pending--);
     return queue;
   }
   async function discover(id,ctx,live){

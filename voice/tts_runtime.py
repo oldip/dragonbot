@@ -124,7 +124,7 @@ def _requests(pipe, streaming):
         yield item
 
 
-def run_worker(start, greeting, *, streaming=False, tones=False):
+def run_worker(start, greeting, *, streaming=False, tones=False, greetings=None):
     """Serve a fixed WAV greeting and local utterances on the private pipe."""
     import contextlib, json, sys, time
     pipe = sys.stdout.buffer
@@ -157,7 +157,16 @@ def run_worker(start, greeting, *, streaming=False, tones=False):
                             send('done', id=job['id'], samples=samples)
                         continue
                     started = time.monotonic()
-                    audio = synth(job.get('text'), **delivery)
+                    text = job.get('text')
+                    if greetings and 'language' in job:
+                        language = job['language']
+                        if language not in greetings:
+                            raise ValueError('language')
+                        delivery['language'] = language
+                        if job.get('greeting') is True:
+                            text = greetings[language]
+                            delivery['wave_only'] = True
+                    audio = synth(text, **delivery)
                     send('reply', id=job['id'], **audio, ms=round((time.monotonic() - started) * 1000))
                 except Exception as exc:
                     # Reject this utterance without losing the warmed model.

@@ -25,7 +25,7 @@ function owned(name,portable){
     if(!name.startsWith('app/'))badPath();
     name=name.slice(4);
     if(['runtime/LICENSE','runtime/node.exe','runtime/npm.zip','第三方说明.txt'].includes(name))return;
-    if(/^node_modules\/(?:@tencent-connect\/qqbot-nodejs|qrcode-terminal|ws|fflate|undici|https-proxy-agent|agent-base|debug|ms)\//.test(name))return;
+    if(/^node_modules\/(?:@tencent-connect\/qqbot-nodejs|qrcode-terminal|ws|fflate|silk-wasm|undici|https-proxy-agent|agent-base|debug|ms)\//.test(name))return;
   }
   if(sourceRoot.has(name))return;
   if(!/^(assets|desktop|docs|prompts|scripts|skills|src|tests|voice|web)\//.test(name)||

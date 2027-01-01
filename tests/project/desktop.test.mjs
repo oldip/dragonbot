@@ -188,15 +188,21 @@ foreach($node in ([xml]$markup).SelectNodes('//*[@Name]')){
 $tokens=$null;$errors=$null
 $tree=[System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'desktop/panel.ps1').Path,[ref]$tokens,[ref]$errors)
 if($errors.Count){throw $errors[0].Message}
-# Load only the view logic and navigation handlers. No tray, account or worker is started.
+# Exercise navigation and QQ preferences without starting a tray, account or worker.
 foreach($stmt in $tree.EndBlock.Statements){
     if($stmt.Extent.Text -match '^function (Show-View|Set-Display|Update-QQControls|Update-BiliButtons|Set-Available|Clear-Feedback|Fit-Panel|Request-Rebind|Switch-QQConnection)\b' -or
+        $stmt.Extent.Text -match '^function (Set-PreferenceSwitch|Sync-Statistics|Update-QQVoiceHint|Format-Count|Update-Meter)\b' -or
+        $stmt.Extent.Text -match '^foreach\(\$field in @\(\$uiQQVoice,' -or
         $stmt.Extent.Text -match '^\$script:(needsConnection|working|errorStates|preferences)=' -or
         $stmt.Extent.Text -match '^\$ui(HomeTab|QQTab|BiliTab|SettingsTab|LocalQQ|LocalSearch|BiliOpenQQ|QQConnection|CancelBinding|Repair|Help|Reconnect)\.Add_'){
         . ([ScriptBlock]::Create($stmt.Extent.Text))
     }
 }
 function Stop-CenterPreview {}
+function Get-SelectedModel {return 'irodori'}
+function Get-VoiceModelName {return 'Irodori'}
+function Sync-CallOptions {Update-QQVoiceHint}
+function Send-Preference($key,$value){$script:writes+=@{key=$key;value=$value}}
 function Confirm-Interrupt {return $true}
 function Reset-PendingPreferences {}
 function Set-SourceLinks {}
@@ -227,7 +233,7 @@ Set-TestPhase 'local'
 Assert-PanelView Home Home
 Click-PanelButton $uiLocalQQ
 Assert-PanelView QQ QQ
-if(!$uiQQConnection.IsEnabled -or $uiMulti.IsEnabled -or $uiQQVoiceImport.IsEnabled -or $uiRebind.Visibility -eq 'Visible'){throw 'unbound'}
+if(!$uiQQConnection.IsEnabled -or $uiMulti.IsEnabled -or $uiQQVoiceImport.IsEnabled -or $uiQQVoiceResident.IsEnabled -or $uiRebind.Visibility -eq 'Visible'){throw 'unbound'}
 Click-PanelButton $uiQQConnection
 if(!$script:slots.astra.scanning){throw 'bind'}
 foreach($phase in 'loading','qr','refresh','chooseBot','pair','badScan','duplicateBot','badLogin','blocked'){
@@ -246,6 +252,21 @@ $script:stats.qqState='online'
 Set-TestPhase 'online'
 Assert-PanelView QQ QQ
 if(!$uiMulti.IsEnabled -or !$uiBrowse.IsEnabled -or !$uiBiliShare.IsEnabled -or !$uiQQVoiceImport.IsEnabled -or $uiRebind.Visibility -ne 'Visible'){throw 'online'}
+$script:writes=@()
+$script:stats.qqVoiceReady=$true
+$script:stats.qqVoice=$false
+Sync-Statistics
+if(!$uiQQVoiceResident.IsEnabled -or !$uiQQVoiceResident.IsChecked -or $uiQQVoiceCaption.IsEnabled -or $uiQQVoiceResidentHint.Text -notmatch '内存和显存'){throw 'configure residency before enabling voice'}
+$uiQQVoiceResident.IsChecked=$false
+if($script:writes.Count -ne 1 -or $script:writes[0].key -cne 'qqVoiceResident' -or $script:writes[0].value -ne $false){throw 'residency toggle'}
+$script:stats.qqVoiceResident=$false
+$script:stats.qqVoice=$true
+$script:stats.qqVoicePhase='idle'
+Sync-Statistics
+if($uiQQVoiceResident.IsChecked -or $uiQQVoiceHint.Text -notmatch '才加载' -or $uiQQVoiceResidentHint.Text -notmatch '合成后释放'){throw 'on-demand hints'}
+$script:stats.qqVoiceResident=$true
+Sync-Statistics
+if(!$uiQQVoiceResident.IsChecked -or $script:writes.Count -ne 1){throw 'residency echo during profile refresh'}
 Click-PanelButton $uiReconnect
 Assert-PanelView QQ QQ
 Click-PanelButton $uiHelp

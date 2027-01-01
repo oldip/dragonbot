@@ -72,7 +72,7 @@ test('ZIP checks and cancellation do not download releases or overwrite user fil
 });
 test('portable update replaces only listed files, including its own launcher and runtime',async t=>{
   const root=temp(t),before=fixture(true,old,{'app/src/obsolete.mjs':'old'});
-  const after=fixture(true,next,{'更新 DragonBot.cmd':'new','app/src/new.mjs':'new'});
+  const after=fixture(true,next,{'更新 DragonBot.cmd':'new','app/src/new.mjs':'new','app/node_modules/silk-wasm/lib/index.mjs':'decoder'});
   const own={'app/local/prompts/人格设定.md':'custom','app/node_modules/@tencent-connect/qqbot-connector/note':'on demand','notes.txt':'my notes'};
   write(root,{...before,...own});
   assert.equal(await update(root,{client:apiFor(after),approve:ok,log,prepare:assert.fail}),'updated');

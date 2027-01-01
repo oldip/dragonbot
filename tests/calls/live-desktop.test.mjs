@@ -220,6 +220,74 @@ test('voice wake in the call client uses microphone only and respects denial and
   }
 });
 
+test('the pet picker keeps the click gesture and restores its window before using the stream or handling cancellation',async()=>{
+  const code=readFileSync(new URL('../../web/call/live-client.js',import.meta.url),'utf8');
+  const handler=code.slice(code.indexOf('async function openVideo('),code.indexOf("$('camera').onclick="));
+  for(const scenario of ['selected','cancelled','denied','web']){
+    const events=[],picker=Promise.withResolvers();
+    const pet=scenario!=='web',track={readyState:'live'};
+    const view={
+      window:pet?{AstraPet:{picker:open=>events.push(open?'open':'closed')}}:{},
+      document:{visibilityState:'visible'},mode:()=>'active',desktop:true,localAsr:false,subscription:false,
+      lens:'user',camRequest:0,camBusy:'',sharing:false,videoSource:'',note(){},retire(){},
+      cameraSlot:{currentDirection:'sendonly',sender:{replaceTrack(){events.push('replace');view.camRequest++;}}},
+      navigator:{mediaDevices:{getDisplayMedia(){
+        events.push('pick');
+        if(scenario==='denied')throw Object.assign(Error(),{name:'NotAllowedError'});
+        return picker.promise;
+      }}}
+    };
+    const pending=runInNewContext(handler+"\nopenVideo('screen')",view);
+    if(scenario!=='denied'){
+      assert.deepEqual(events,pet?['open','pick']:['pick']);
+      if(scenario==='cancelled')picker.reject(Object.assign(Error(),{name:'AbortError'}));
+      else picker.resolve({getVideoTracks:()=>[track],getTracks:()=>[track]});
+    }
+    await pending;
+    if(scenario==='cancelled'||scenario==='denied'){
+      assert.deepEqual(events,['open','pick','closed']);
+      assert.match(view.camProblem,/未共享屏幕/);
+      assert.equal(view.camBusy,'');
+    }else assert.deepEqual(events,pet?['open','pick','closed','replace']:['pick','replace']);
+  }
+});
+
+test('a manual pet call waits for pickup, honors memory and keeps camera and recording off',async t=>{
+  const turns=[{user:'再陪我看一集？',assistant:'好，就一集。'}];
+  const stored=[],choices=[];
+  const {calls,log}=setup(t,{recordingDefault:()=>'video',callDefaults:()=>({cameraMode:'on'}),
+    provider:async opts=>{
+      choices.push(opts.remember);
+      return {sdp:'mock answer',close(){opts.onClosed({graceful:true,turns});}};
+    },onCommit:history=>stored.push(history)});
+  for(const remember of [false,true]){
+    const {origin,token,check,post}=client(await calls.invite({desktop:true,pet:true}));
+    assert.deepEqual(log.status.at(-1).local,{desktop:true,video:false,pet:true});
+    const prefs=await (await check()).json();
+    assert.equal(prefs.wake,undefined);
+    assert.equal(prefs.autoCamera,false);
+    assert.equal(prefs.autoRecord,'off');
+    assert.equal(choices.length,Number(remember));
+    for(const path of ['/pet.js','/pet.css']){
+      const asset=await fetch(origin+path);
+      assert.equal(asset.status,200);
+      assert.ok(!(await asset.text()).includes(token));
+    }
+    const control=key();
+    const session=await post('session',{mode:'native',sdp:offer,control,token,remember,autoCamera:true,autoRecord:'video'});
+    assert.equal(session.status,201);
+    const answer=await session.json();
+    assert.ok(!answer.autoCamera&&!answer.autoRecord);
+    assert.equal((await post('ping',{control})).status,200);
+    calls.stop();
+    assert.equal(stored.length,Number(remember));
+  }
+  assert.deepEqual(choices,[false,true]);
+  assert.deepEqual(stored,[turns]);
+  assert.equal(log.tunnel+log.verify,0);
+  assert(log.status.every(event=>event.local.pet));
+});
+
 test('only a fresh panel voice wake can auto-answer, once and without auto recording',async t=>{
   const {calls,advance,log}=setup(t,{recordingDefault:()=>'video',callDefaults:()=>({cameraMode:'on'})});
   const wake=client(await calls.invite({desktop:true,wake:true}));
@@ -490,6 +558,10 @@ test('PC actions stay private and QQ cannot reuse a local invitation',async t=>{
     send:async(target,text)=>messages.push(text),recall:{prune(){},async sync(){},async search(){return [];},mode:'local'}});
   bot.ready();
   assert.equal(await bot.localCall('desktop-unknown'),false);
+  assert.equal(await bot.localCall('desktop-pet'),true);
+  assert.deepEqual(service.log.status.at(-1).local,{desktop:true,video:false,pet:true});
+  assert.equal(await bot.localCall('desktop-voice'),false);
+  await bot.localCall('end');
   assert.equal(await bot.localCall('desktop-wake'),true);
   assert.deepEqual(service.log.status.at(-1).local,{desktop:true,video:false,wake:true});
   assert.equal(await bot.localCall('desktop-wake'),false);
